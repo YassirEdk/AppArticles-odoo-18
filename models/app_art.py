@@ -1,12 +1,13 @@
 from odoo import models, fields, api
+import re
 
 
 class AppArticle(models.Model):
-    _name = 'app.article'
+    _name        = 'app.article'
     _description = 'App Article'
-    _rec_name = 'nom'
+    _rec_name    = 'nom'
 
-    # ── Identifiers ─────────────────────────────────────────────────────────
+    # ── Identifiers ──────────────────────────────────────────────────────────
     barcode = fields.Char(
         string='Barcode',
         help='Product barcode (BARCODE)',
@@ -154,7 +155,7 @@ class AppArticle(models.Model):
     # ── Images ───────────────────────────────────────────────────────────────
     image_url = fields.Text(
         string='Image URLs',
-        help='One URL per line. First URL is used as preview. All URLs are synced to PrestaShop.',
+        help='One URL per line. Normalized automatically on save.',
     )
     image_preview = fields.Html(
         string='Image Preview',
@@ -164,28 +165,75 @@ class AppArticle(models.Model):
         help='Preview of the first image URL.',
     )
 
-    # ── Computed fields ──────────────────────────────────────────────────────
+    # ── URL parser ───────────────────────────────────────────────────────────
+
+    @staticmethod
+    def _parse_urls(raw):
+        """
+        Parse image URLs tolerating any separator or broken formatting:
+          - Semicolon-separated:  url1;url2;url3
+          - Newline-separated:    url1\\nurl2\\nurl3
+          - Broken across lines:  https://\\noutletna/\\nimg/\\n1.jpg;url2
+        Returns a list of clean, whitespace-free full URLs.
+        """
+        if not raw:
+            return []
+        parts   = re.split(r'[;\n]', str(raw))
+        urls    = []
+        current = ''
+        for part in parts:
+            stripped = part.strip()
+            if not stripped:
+                continue
+            if stripped.lower().startswith('http'):
+                # New URL starting — flush previous if any
+                if current:
+                    urls.append(re.sub(r'\s+', '', current))
+                current = stripped
+            else:
+                # Fragment — continuation of previous URL broken across lines
+                current += stripped
+        if current:
+            urls.append(re.sub(r'\s+', '', current))
+        return [u for u in urls if u]
+
+    @staticmethod
+    def _normalize(raw):
+        """Parse and rejoin as clean newline-separated string."""
+        return "\n".join(AppArticle._parse_urls(raw))
+
+    # ── ORM overrides — normalize image_url BEFORE saving ────────────────────
+
+    @api.model_create_multi
+    def create(self, vals_list):
+        for vals in vals_list:
+            if vals.get('image_url'):
+                vals['image_url'] = AppArticle._normalize(vals['image_url'])
+        return super().create(vals_list)
+
+    def write(self, vals):
+        if vals.get('image_url'):
+            vals['image_url'] = AppArticle._normalize(vals['image_url'])
+        return super().write(vals)
+
+    # ── Computed fields ───────────────────────────────────────────────────────
+
     @api.depends('image_url')
     def _compute_image_preview(self):
         for rec in self:
-            if rec.image_url:
-                first_url = next(
-                    (u.strip() for u in rec.image_url.splitlines() if u.strip()),
-                    None,
+            urls = AppArticle._parse_urls(rec.image_url)
+            if urls:
+                # Strip whitespace defensively in case field was set via direct SQL
+                clean_url = re.sub(r'\s+', '', urls[0])
+                rec.image_preview = (
+                    '<img src="%s" loading="lazy" '
+                    'style="max-height:120px;max-width:200px;object-fit:contain;" />'
+                    % clean_url
                 )
-                if first_url:
-                    rec.image_preview = (
-                        '<img src="%s" loading="lazy" style="max-height:120px;'
-                        'max-width:200px;object-fit:contain;" />' % first_url
-                    )
-                else:
-                    rec.image_preview = ''
             else:
                 rec.image_preview = ''
 
     def get_all_image_urls(self):
-        """Returns a list of all image URLs for PrestaShop sync."""
+        """Returns a clean list of all image URLs. Used by PrestaShop sync."""
         self.ensure_one()
-        if not self.image_url:
-            return []
-        return [u.strip() for u in self.image_url.splitlines() if u.strip()]
+        return AppArticle._parse_urls(self.image_url)
