@@ -1,0 +1,154 @@
+<?xml version="1.0" encoding="utf-8"?>
+<odoo>
+
+    <record id="view_app_article_tree" model="ir.ui.view">
+        <field name="name">app.article.tree</field>
+        <field name="model">app.article</field>
+        <field name="arch" type="xml">
+            <tree string="App Articles" decoration-muted="not is_validate">
+
+                <field name="image_preview" widget="html" optional="show"/>
+
+                <field name="barcode"     optional="show"/>
+                <field name="article_id"  optional="hide"/>
+                <field name="itemid"      optional="show"/>
+
+                <field name="nom"/>
+                <field name="marque"      optional="show"/>
+
+                <field name="categorie_nom_complet" optional="show"/>
+                <field name="style"                 optional="hide"/>
+                <field name="libelle_style"         optional="show"/>
+                <field name="sequence"              optional="hide"/>
+
+                <field name="couleur"         optional="show"/>
+                <field name="libelle_couleur" optional="hide"/>
+                <field name="taille"          optional="show"/>
+                <field name="libelle_taille"  optional="hide"/>
+                <field name="composition"     optional="hide"/>
+                <field name="poids_net"       optional="hide"/>
+
+                <field name="origine"         optional="show"/>
+                <field name="hs_code_origine" optional="hide"/>
+                <field name="fournisseur"     optional="hide"/>
+                <field name="lot_fabrication" optional="hide"/>
+
+                <field name="prix_achat"    optional="show"/>
+                <field name="sales_price"   optional="show"/>
+                <field name="currency_code" optional="hide"/>
+                <field name="tva"           optional="hide"/>
+                <field name="purchunit"     optional="hide"/>
+
+                <field name="date_creation" optional="hide"/>
+                <field name="dlc"           optional="hide"/>
+
+                <field name="is_barcode"  optional="hide"/>
+                <field name="is_product"  optional="hide"/>
+                <field name="is_validate" optional="show"/>
+
+                <field name="image_url" optional="hide"/>
+
+            </tree>
+        </field>
+    </record>
+
+    <record id="view_app_article_form" model="ir.ui.view">
+        <field name="name">app.article.form</field>
+        <field name="model">app.article</field>
+        <field name="arch" type="xml">
+            <form string="Article">
+                <sheet>
+                    <div style="text-align:center;margin-bottom:12px;">
+                        <field name="image_preview" widget="html"/>
+                    </div>
+                    <group>
+                        <group string="Identifiers">
+                            <field name="barcode"/>
+                            <field name="article_id"/>
+                            <field name="itemid"/>
+                            <field name="image_url"/>
+                        </group>
+                        <group string="Product">
+                            <field name="nom"/>
+                            <field name="marque"/>
+                            <field name="categorie_nom_complet"/>
+                            <field name="style"/>
+                            <field name="libelle_style"/>
+                            <field name="sequence"/>
+                        </group>
+                    </group>
+                    <group>
+                        <group string="Variant">
+                            <field name="couleur"/>
+                            <field name="libelle_couleur"/>
+                            <field name="taille"/>
+                            <field name="libelle_taille"/>
+                            <field name="composition"/>
+                            <field name="poids_net"/>
+                        </group>
+                        <group string="Origin &amp; Supply">
+                            <field name="origine"/>
+                            <field name="hs_code_origine"/>
+                            <field name="fournisseur"/>
+                            <field name="lot_fabrication"/>
+                        </group>
+                    </group>
+                    <group>
+                        <group string="Commercial">
+                            <field name="prix_achat"/>
+                            <field name="sales_price"/>
+                            <field name="currency_code"/>
+                            <field name="tva"/>
+                            <field name="purchunit"/>
+                        </group>
+                        <group string="Dates &amp; Flags">
+                            <field name="date_creation"/>
+                            <field name="dlc"/>
+                            <field name="is_barcode"/>
+                            <field name="is_product"/>
+                            <field name="is_validate"/>
+                        </group>
+                    </group>
+                    <group string="Descriptions">
+                        <field name="description"/>
+                        <field name="description_en"/>
+                    </group>
+                </sheet>
+            </form>
+        </field>
+    </record>
+
+    <record id="view_app_article_search" model="ir.ui.view">
+        <field name="name">app.article.search</field>
+        <field name="model">app.article</field>
+        <field name="arch" type="xml">
+            <search string="Search Articles">
+                <field name="nom"/>
+                <field name="barcode"/>
+                <field name="itemid"/>
+                <field name="marque"/>
+                <field name="categorie_nom_complet"/>
+                <field name="fournisseur"/>
+                <filter string="Validated"     name="validated"     domain="[('is_validate','=',True)]"/>
+                <filter string="Not Validated" name="not_validated" domain="[('is_validate','=',False)]"/>
+                <group expand="0" string="Group By">
+                    <filter string="Brand"    name="group_marque"    context="{'group_by':'marque'}"/>
+                    <filter string="Category" name="group_categorie" context="{'group_by':'categorie_nom_complet'}"/>
+                    <filter string="Origin"   name="group_origine"   context="{'group_by':'origine'}"/>
+                </group>
+            </search>
+        </field>
+    </record>
+
+    <record id="action_app_article" model="ir.actions.act_window">
+        <field name="name">App Articles</field>
+        <field name="res_model">app.article</field>
+        <field name="view_mode">tree,form</field>
+        <field name="view_id" ref="view_app_article_tree"/>
+        <field name="help" type="html">
+            <p class="o_view_nocontent_smiling_face">No articles yet.</p>
+            <p>Import your Excel file using the <b>Import</b> button.</p>
+        </field>
+    </record>
+
+</odoo>

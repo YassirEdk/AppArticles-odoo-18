@@ -1,0 +1,103 @@
+<?xml version="1.0" encoding="utf-8"?>
+<odoo>
+
+    <!-- ═══════════════════════════════════════════════════════════════════
+         TREE VIEW
+    ═══════════════════════════════════════════════════════════════════════ -->
+    <record id="view_app_categorie_tree" model="ir.ui.view">
+        <field name="name">app.categorie.tree</field>
+        <field name="model">app.categorie</field>
+        <field name="arch" type="xml">
+            <tree string="App Categorie" editable="bottom" decoration-muted="not is_validate">
+
+                <field name="date_creation"  optional="show"/>
+                <field name="marque"         optional="show"/>
+                <field name="gender"         optional="show"/>
+                <field name="type"           optional="show"/>
+                <field name="sous_categor"   optional="show"/>
+                <field name="niveau_2"       optional="show"/>
+                <field name="niveau_3"       optional="show"/>
+                <field name="niveau_4"       optional="show"/>
+                <field name="niveau_5"       optional="show"/>
+                <field name="niveau_6"       optional="show"/>
+                <field name="is_validate"    optional="show"/>
+                <field name="description"    optional="show"/>
+
+            </tree>
+        </field>
+    </record>
+
+    <!-- ═══════════════════════════════════════════════════════════════════
+         FORM VIEW
+    ═══════════════════════════════════════════════════════════════════════ -->
+    <record id="view_app_categorie_form" model="ir.ui.view">
+        <field name="name">app.categorie.form</field>
+        <field name="model">app.categorie</field>
+        <field name="arch" type="xml">
+            <form string="Categorie">
+                <sheet>
+                    <group>
+                        <group string="Classification">
+                            <field name="marque"/>
+                            <field name="gender"/>
+                            <field name="type"/>
+                            <field name="sous_categor"/>
+                        </group>
+                        <group string="Hierarchy">
+                            <field name="niveau_2"/>
+                            <field name="niveau_3"/>
+                            <field name="niveau_4"/>
+                            <field name="niveau_5"/>
+                            <field name="niveau_6"/>
+                        </group>
+                    </group>
+                    <group>
+                        <group string="Other">
+                            <field name="date_creation"/>
+                            <field name="is_validate"/>
+                            <field name="description"/>
+                        </group>
+                    </group>
+                </sheet>
+            </form>
+        </field>
+    </record>
+
+    <!-- ═══════════════════════════════════════════════════════════════════
+         SEARCH VIEW
+    ═══════════════════════════════════════════════════════════════════════ -->
+    <record id="view_app_categorie_search" model="ir.ui.view">
+        <field name="name">app.categorie.search</field>
+        <field name="model">app.categorie</field>
+        <field name="arch" type="xml">
+            <search string="Search Categories">
+                <field name="sous_categor"/>
+                <field name="gender"/>
+                <field name="type"/>
+                <field name="marque"/>
+                <filter string="Validated"     name="validated"     domain="[('is_validate','=',True)]"/>
+                <filter string="Not Validated" name="not_validated" domain="[('is_validate','=',False)]"/>
+                <group expand="0" string="Group By">
+                    <filter string="Gender"       name="group_gender" context="{'group_by':'gender'}"/>
+                    <filter string="Type"         name="group_type"   context="{'group_by':'type'}"/>
+                    <filter string="Sous Categor" name="group_sous"   context="{'group_by':'sous_categor'}"/>
+                </group>
+            </search>
+        </field>
+    </record>
+
+    <!-- ═══════════════════════════════════════════════════════════════════
+         ACTION
+    ═══════════════════════════════════════════════════════════════════════ -->
+    <record id="action_app_categorie" model="ir.actions.act_window">
+        <field name="name">App Categorie</field>
+        <field name="res_model">app.categorie</field>
+        <field name="view_mode">tree,form</field>
+        <field name="view_id" ref="view_app_categorie_tree"/>
+        <field name="help" type="html">
+            <p class="o_view_nocontent_smiling_face">No categories yet.</p>
+            <p>Import your file using the <b>Import</b> button.</p>
+        </field>
+    </record>
+
+</odoo>

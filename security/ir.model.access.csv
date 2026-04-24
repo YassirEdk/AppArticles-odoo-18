@@ -1,0 +1,11 @@
+id,name,model_id:id,group_id:id,perm_read,perm_write,perm_create,perm_unlink
+access_app_article_user,app.article user,model_app_article,,1,1,1,1
+access_app_facture_user,app.facture user,model_app_facture,,1,1,1,1
+access_app_categorie_user,app.categorie user,model_app_categorie,,1,1,1,1
+access_app_transfer_user,app.transfer user,model_app_transfer,,1,1,1,1
+access_app_prix_user,app.prix user,model_app_prix,,1,1,1,1
+access_import_article_user,import.article user,model_import_article,,1,1,1,1
+access_import_categorie_user,import.categorie user,model_import_categorie,,1,1,1,1
+access_import_facture_user,import.facture user,model_import_facture,,1,1,1,1
+access_import_prix_user,import.prix user,model_import_prix,,1,1,1,1
+access_import_transfer_user,import.transfer user,model_import_transfer,,1,1,1,1

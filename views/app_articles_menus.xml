@@ -1,0 +1,51 @@
+<?xml version="1.0" encoding="utf-8"?>
+<odoo>
+
+    <menuitem
+        id="menu_app_articles_root"
+        name="App Articles"
+        web_icon="app_articles,static/description/icon.png"
+        sequence="10"
+    />
+
+    <menuitem
+        id="menu_app_article_list"
+        name="App Article"
+        parent="menu_app_articles_root"
+        action="action_app_article"
+        sequence="10"
+    />
+
+    <menuitem
+        id="menu_app_prix_list"
+        name="App Prix"
+        parent="menu_app_articles_root"
+        action="action_app_prix"
+        sequence="20"
+    />
+
+    <menuitem
+        id="menu_app_facture_list"
+        name="App Facture"
+        parent="menu_app_articles_root"
+        action="action_app_facture"
+        sequence="30"
+    />
+
+    <menuitem
+        id="menu_app_categorie_list"
+        name="App Catégorie"
+        parent="menu_app_articles_root"
+        action="action_app_categorie"
+        sequence="40"
+    />
+
+    <menuitem
+        id="menu_app_transfer_list"
+        name="App Transfer"
+        parent="menu_app_articles_root"
+        action="action_app_transfer"
+        sequence="50"
+    />
+
+</odoo>
