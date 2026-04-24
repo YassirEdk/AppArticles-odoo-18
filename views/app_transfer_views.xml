@@ -1,0 +1,55 @@
+<?xml version="1.0" encoding="utf-8"?>
+<odoo>
+
+    <record id="view_app_transfer_tree" model="ir.ui.view">
+        <field name="name">app.transfer.tree</field>
+        <field name="model">app.transfer</field>
+        <field name="arch" type="xml">
+            <tree string="App Transfer" editable="bottom">
+                <field name="derniere_importation"/>
+                <field name="contact"/>
+                <field name="picking"/>
+                <field name="emplacement_origine"/>
+                <field name="emplacement_destination"/>
+                <field name="barcode"/>
+                <field name="demande"/>
+                <field name="is_validate"/>
+                <field name="description"/>
+            </tree>
+        </field>
+    </record>
+
+    <record id="view_app_transfer_form" model="ir.ui.view">
+        <field name="name">app.transfer.form</field>
+        <field name="model">app.transfer</field>
+        <field name="arch" type="xml">
+            <form string="App Transfer">
+                <sheet>
+                    <group>
+                        <group>
+                            <field name="derniere_importation"/>
+                            <field name="contact"/>
+                            <field name="picking"/>
+                            <field name="emplacement_origine"/>
+                            <field name="emplacement_destination"/>
+                        </group>
+                        <group>
+                            <field name="barcode"/>
+                            <field name="demande"/>
+                            <field name="is_validate"/>
+                            <field name="description"/>
+                        </group>
+                    </group>
+                </sheet>
+            </form>
+        </field>
+    </record>
+
+    <record id="action_app_transfer" model="ir.actions.act_window">
+        <field name="name">App Transfer</field>
+        <field name="res_model">app.transfer</field>
+        <field name="view_mode">tree,form</field>
+        <field name="view_id" ref="view_app_transfer_tree"/>
+    </record>
+
+</odoo>

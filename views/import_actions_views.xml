@@ -1,0 +1,59 @@
+<?xml version="1.0" encoding="utf-8"?>
+<odoo>
+
+    <!-- Import Article -->
+    <record id="action_import_article" model="ir.actions.server">
+        <field name="name">📦 Import Article</field>
+        <field name="model_id" search="[('model', '=', 'app.article')]" model="ir.model"/>
+        <field name="binding_model_id" search="[('model', '=', 'app.article')]" model="ir.model"/>
+        <field name="state">code</field>
+        <field name="code">
+            env['import.article'].action_import_article()
+        </field>
+    </record>
+
+    <!-- Import Categorie -->
+    <record id="action_import_categorie" model="ir.actions.server">
+        <field name="name">🗂️ Import Categorie</field>
+        <field name="model_id" search="[('model', '=', 'app.categorie')]" model="ir.model"/>
+        <field name="binding_model_id" search="[('model', '=', 'app.categorie')]" model="ir.model"/>
+        <field name="state">code</field>
+        <field name="code">
+            env['import.categorie'].action_import_categorie()
+        </field>
+    </record>
+
+    <!-- Import Facture -->
+    <record id="action_import_facture" model="ir.actions.server">
+        <field name="name">🧾 Import Facture</field>
+        <field name="model_id" search="[('model', '=', 'app.facture')]" model="ir.model"/>
+        <field name="binding_model_id" search="[('model', '=', 'app.facture')]" model="ir.model"/>
+        <field name="state">code</field>
+        <field name="code">
+            env['import.facture'].action_import_facture()
+        </field>
+    </record>
+
+    <!-- Import Prix -->
+    <record id="action_import_prix" model="ir.actions.server">
+        <field name="name">💰 Import Prix</field>
+        <field name="model_id" search="[('model', '=', 'app.prix')]" model="ir.model"/>
+        <field name="binding_model_id" search="[('model', '=', 'app.prix')]" model="ir.model"/>
+        <field name="state">code</field>
+        <field name="code">
+            env['import.prix'].action_import_prix()
+        </field>
+    </record>
+
+    <!-- Import Transfer -->
+    <record id="action_import_transfer" model="ir.actions.server">
+        <field name="name">🚚 Import Transfer</field>
+        <field name="model_id" search="[('model', '=', 'app.transfer')]" model="ir.model"/>
+        <field name="binding_model_id" search="[('model', '=', 'app.transfer')]" model="ir.model"/>
+        <field name="state">code</field>
+        <field name="code">
+            env['import.transfer'].action_import_transfer()
+        </field>
+    </record>
+
+</odoo>

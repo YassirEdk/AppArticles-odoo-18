@@ -1,0 +1,127 @@
+<?xml version="1.0" encoding="utf-8"?>
+<odoo>
+
+    <!-- ═══════════════════════════════════════════════════════════════════
+         TREE VIEW
+    ═══════════════════════════════════════════════════════════════════════ -->
+    <record id="view_app_facture_tree" model="ir.ui.view">
+        <field name="name">app.facture.tree</field>
+        <field name="model">app.facture</field>
+        <field name="arch" type="xml">
+            <tree string="App Facture" editable="bottom" decoration-muted="not is_validate">
+
+                <!-- Identifiers -->
+                <field name="barcode"            optional="show"/>
+
+                <!-- Product -->
+                <field name="description"        optional="show"/>
+
+                <!-- Logistics -->
+                <field name="package"            optional="show"/>
+                <field name="num_dossier_import" optional="show"/>
+                <field name="entrepot_dest"      optional="show"/>
+
+                <!-- Supplier -->
+                <field name="fournisseur_fact"   optional="show"/>
+
+                <!-- Commercial -->
+                <field name="prix_achat"         optional="show"/>
+                <field name="qty_prv"            optional="show"/>
+                <field name="currency"           optional="show"/>
+
+                <!-- Dates -->
+                <field name="date_prev"          optional="show"/>
+                <field name="date_creation"      optional="hide"/>
+
+                <!-- Misc -->
+                <field name="sequence"           optional="hide"/>
+                <field name="is_validate"        optional="show"/>
+
+            </tree>
+        </field>
+    </record>
+
+    <!-- ═══════════════════════════════════════════════════════════════════
+         FORM VIEW
+    ═══════════════════════════════════════════════════════════════════════ -->
+    <record id="view_app_facture_form" model="ir.ui.view">
+        <field name="name">app.facture.form</field>
+        <field name="model">app.facture</field>
+        <field name="arch" type="xml">
+            <form string="Facture">
+                <sheet>
+                    <group>
+                        <group string="Product">
+                            <field name="barcode"/>
+                            <field name="description"/>
+                        </group>
+                        <group string="Supplier">
+                            <field name="fournisseur_fact"/>
+                            <field name="num_dossier_import"/>
+                        </group>
+                    </group>
+                    <group>
+                        <group string="Logistics">
+                            <field name="package"/>
+                            <field name="entrepot_dest"/>
+                        </group>
+                        <group string="Commercial">
+                            <field name="prix_achat"/>
+                            <field name="qty_prv"/>
+                            <field name="currency"/>
+                        </group>
+                    </group>
+                    <group>
+                        <group string="Dates">
+                            <field name="date_prev"/>
+                            <field name="date_creation"/>
+                        </group>
+                        <group string="Other">
+                            <field name="sequence"/>
+                            <field name="is_validate"/>
+                        </group>
+                    </group>
+                </sheet>
+            </form>
+        </field>
+    </record>
+
+    <!-- ═══════════════════════════════════════════════════════════════════
+         SEARCH VIEW
+    ═══════════════════════════════════════════════════════════════════════ -->
+    <record id="view_app_facture_search" model="ir.ui.view">
+        <field name="name">app.facture.search</field>
+        <field name="model">app.facture</field>
+        <field name="arch" type="xml">
+            <search string="Search Factures">
+                <field name="barcode"/>
+                <field name="description"/>
+                <field name="fournisseur_fact"/>
+                <field name="package"/>
+                <field name="num_dossier_import"/>
+                <filter string="Validated"     name="validated"     domain="[('is_validate','=',True)]"/>
+                <filter string="Not Validated" name="not_validated" domain="[('is_validate','=',False)]"/>
+                <group expand="0" string="Group By">
+                    <filter string="Supplier"  name="group_fournisseur" context="{'group_by':'fournisseur_fact'}"/>
+                    <filter string="Package"   name="group_package"     context="{'group_by':'package'}"/>
+                    <filter string="Forecast Date" name="group_date"   context="{'group_by':'date_prev'}"/>
+                </group>
+            </search>
+        </field>
+    </record>
+
+    <!-- ═══════════════════════════════════════════════════════════════════
+         ACTION
+    ═══════════════════════════════════════════════════════════════════════ -->
+    <record id="action_app_facture" model="ir.actions.act_window">
+        <field name="name">App Facture</field>
+        <field name="res_model">app.facture</field>
+        <field name="view_mode">tree,form</field>
+        <field name="view_id" ref="view_app_facture_tree"/>
+        <field name="help" type="html">
+            <p class="o_view_nocontent_smiling_face">No factures yet.</p>
+            <p>Import your Excel file using the <b>Import</b> button.</p>
+        </field>
+    </record>
+
+</odoo>

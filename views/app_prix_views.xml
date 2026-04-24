@@ -1,0 +1,57 @@
+<?xml version="1.0" encoding="utf-8"?>
+<odoo>
+
+    <record id="view_app_prix_tree" model="ir.ui.view">
+        <field name="name">app.prix.tree</field>
+        <field name="model">app.prix</field>
+        <field name="arch" type="xml">
+            <tree string="App Prix" editable="bottom">
+                <field name="date_creation"/>
+                <field name="groupe_de_prix"/>
+                <field name="reference_article"/>
+                <field name="code_barre"/>
+                <field name="date_du"/>
+                <field name="date_au"/>
+                <field name="prix_de_vente"/>
+                <field name="currency"/>
+                <field name="is_validate"/>
+                <field name="description"/>
+            </tree>
+        </field>
+    </record>
+
+    <record id="view_app_prix_form" model="ir.ui.view">
+        <field name="name">app.prix.form</field>
+        <field name="model">app.prix</field>
+        <field name="arch" type="xml">
+            <form string="App Prix">
+                <sheet>
+                    <group>
+                        <group>
+                            <field name="date_creation"/>
+                            <field name="groupe_de_prix"/>
+                            <field name="reference_article"/>
+                            <field name="code_barre"/>
+                            <field name="date_du"/>
+                        </group>
+                        <group>
+                            <field name="date_au"/>
+                            <field name="prix_de_vente"/>
+                            <field name="currency"/>
+                            <field name="is_validate"/>
+                            <field name="description"/>
+                        </group>
+                    </group>
+                </sheet>
+            </form>
+        </field>
+    </record>
+
+    <record id="action_app_prix" model="ir.actions.act_window">
+        <field name="name">App Prix</field>
+        <field name="res_model">app.prix</field>
+        <field name="view_mode">tree,form</field>
+        <field name="view_id" ref="view_app_prix_tree"/>
+    </record>
+
+</odoo>
