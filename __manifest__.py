@@ -6,12 +6,8 @@
     'category': 'base',
     'version': '1.0',
     'description': """
-<<<<<<< HEAD
         AppArt is a custom Odoo module designed to manage articles, categories, transfers, prices, and invoices. It provides a structured way to handle product information, pricing details, 
         and transfer records within the Odoo environment.
-=======
-        AppArt is a custom Odoo module designed to manage articles, categories, transfers, prices, and invoices. It provides a structured way to handle product information, pricing details, and transfer records within the Odoo environment.
->>>>>>> d73611f92587a30e9f2d9161045ea32225056521
     """,
     'author': 'Med Africa',
     'website': '',
