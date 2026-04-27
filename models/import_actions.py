@@ -15,20 +15,45 @@ class ImportMixin(models.AbstractModel):
     _description = 'Shared import summary helper'
 
     def _parse_image_urls(self, raw):
+<<<<<<< HEAD
         if not raw:
             return []
         parts   = re.split(r'[;\n]', str(raw))
         urls    = []
+=======
+        """
+        Parse image URLs from any separator format.
+        Handles:
+          - Semicolon-separated: url1;url2;url3
+          - Newline-separated:   url1\nurl2\nurl3
+          - Mixed with internal whitespace/newlines inside a URL:
+              https://\noutletna/\nimg/\n12658.jpg;url2
+        Returns a clean list of full URLs with all internal whitespace removed.
+        """
+        if not raw:
+            return []
+        # Split on ; or newline
+        parts = re.split(r'[;\n]', str(raw))
+        urls = []
+>>>>>>> d73611f92587a30e9f2d9161045ea32225056521
         current = ''
         for part in parts:
             stripped = part.strip()
             if not stripped:
                 continue
+<<<<<<< HEAD
+=======
+            # If it looks like a URL start → it's a new URL
+>>>>>>> d73611f92587a30e9f2d9161045ea32225056521
             if stripped.lower().startswith('http'):
                 if current:
                     urls.append(re.sub(r'\s+', '', current))
                 current = stripped
             else:
+<<<<<<< HEAD
+=======
+                # It's a continuation of the previous URL (broken across lines)
+>>>>>>> d73611f92587a30e9f2d9161045ea32225056521
                 current += stripped
         if current:
             urls.append(re.sub(r'\s+', '', current))
@@ -87,6 +112,7 @@ class ImportArticle(models.TransientModel):
                 continue
 
             try:
+<<<<<<< HEAD
                 # ── Category — find first segment anywhere, walk the rest down ─
                 def find_category_by_path(path):
                     if not path:
@@ -114,13 +140,23 @@ class ImportArticle(models.TransientModel):
                     return category
 
                 category = find_category_by_path(record.categorie_nom_complet)
+=======
+                # ── Category ──────────────────────────────────────────────────
+                category = self.env['product.category'].search(
+                    [('name', '=', record.categorie_nom_complet)], limit=1
+                )
+>>>>>>> d73611f92587a30e9f2d9161045ea32225056521
                 if not category:
                     errors.append(
                         f"[{record.nom}] Catégorie introuvable : '{record.categorie_nom_complet}'"
                     )
                     continue
 
+<<<<<<< HEAD
                 # ── Tax (optional) ────────────────────────────────────────────
+=======
+                # ── Tax (optional — skip gracefully if TVA is empty) ──────────
+>>>>>>> d73611f92587a30e9f2d9161045ea32225056521
                 tax_name = False
                 if record.tva:
                     tax_name = self.env['account.tax'].search(
@@ -132,11 +168,18 @@ class ImportArticle(models.TransientModel):
                         )
                         continue
 
+<<<<<<< HEAD
                 # ── Product template — search by name + category ───────────────
                 existing_product_template = self.env['product.template'].search([
                     ('name',     '=', record.nom),
                     ('categ_id', '=', category.id),
                 ], limit=1)
+=======
+                # ── Product template ──────────────────────────────────────────
+                existing_product_template = self.env['product.template'].search(
+                    [('x_studio_item_id', '=', record.itemid)], limit=1
+                )
+>>>>>>> d73611f92587a30e9f2d9161045ea32225056521
 
                 # ── Attribute helpers ─────────────────────────────────────────
                 def get_or_create_attribute(name):
@@ -150,6 +193,10 @@ class ImportArticle(models.TransientModel):
                 def get_or_create_attribute_value(attribute, value):
                     if not value:
                         return False
+<<<<<<< HEAD
+=======
+                    # Always cast to str — avoids int(40) vs str('40') mismatch from Excel
+>>>>>>> d73611f92587a30e9f2d9161045ea32225056521
                     str_value = str(value).strip()
                     existing_value = self.env['product.attribute.value'].search([
                         ('name',         '=', str_value),
@@ -174,8 +221,16 @@ class ImportArticle(models.TransientModel):
 
                 has_variants = bool(couleur_value or size_value or collection_value)
 
+<<<<<<< HEAD
                 # ── Parse & normalize image URLs ──────────────────────────────
                 urls = self._parse_image_urls(record.image_url)
+=======
+                # ── Parse image URLs (handles ; and \n and broken lines) ───────
+                urls = self._parse_image_urls(record.image_url)
+
+                # ── Store cleaned URLs back to app.article (newline-separated)
+                # so _compute_image_preview and get_all_image_urls work correctly
+>>>>>>> d73611f92587a30e9f2d9161045ea32225056521
                 if urls:
                     cleaned_image_url = "\n".join(urls)
                     if record.image_url != cleaned_image_url:
@@ -184,6 +239,7 @@ class ImportArticle(models.TransientModel):
                 # ── Create template if missing ────────────────────────────────
                 if not existing_product_template:
                     vals_list = {
+<<<<<<< HEAD
                         'name':           record.nom,
                         'expense_policy': 'cost',
                         'detailed_type':  'product',
@@ -203,6 +259,21 @@ class ImportArticle(models.TransientModel):
                     if record.composition and 'composition' in tmpl_fields:
                         vals_list['composition'] = record.composition
 
+=======
+                        'name':                  record.nom,
+                        'x_studio_item_id':      record.itemid,
+                        'x_studio_hs_code':      record.hs_code_origine,
+                        'x_studio_marque':       record.marque,
+                        'x_studio_origine_pays': record.origine,
+                        'x_studio_composition':  record.composition,
+                        'expense_policy':         'cost',
+                        'detailed_type':          'product',
+                        'categ_id':               category.id,
+                        'list_price':             record.sales_price or 0 if not has_variants else 0,
+                        'taxes_id':               [(6, 0, [tax_name.id])] if tax_name else [(6, 0, [])],
+                        'standard_price':         record.prix_achat or 0 if not has_variants else 0,
+                    }
+>>>>>>> d73611f92587a30e9f2d9161045ea32225056521
                     existing_product_template = self.env['product.template'].with_context(
                         create_product_product=False
                     ).create(vals_list)
@@ -314,11 +385,19 @@ class ImportArticle(models.TransientModel):
                 else:
                     # ── Images → product.template + product.image gallery ─────
                     if urls:
+<<<<<<< HEAD
+=======
+                        # First URL → main template image
+>>>>>>> d73611f92587a30e9f2d9161045ea32225056521
                         if not existing_product_template.image_1920:
                             image_data = self._url_to_b64(urls[0])
                             if image_data:
                                 existing_product_template.write({'image_1920': image_data})
 
+<<<<<<< HEAD
+=======
+                        # All URLs → product.image gallery (deduped by URL in name)
+>>>>>>> d73611f92587a30e9f2d9161045ea32225056521
                         existing_gallery_names = self.env['product.image'].search([
                             ('product_tmpl_id', '=', existing_product_template.id),
                         ]).mapped('name')
@@ -365,6 +444,7 @@ class ImportCategorie(models.TransientModel):
         if not records:
             raise UserError("Aucun enregistrement sélectionné.")
 
+<<<<<<< HEAD
         # ── Accounting config — create if not found ───────────────────────────
         def get_or_create_account(code, name, account_type):
             account = self.env['account.account'].search(
@@ -400,6 +480,31 @@ class ImportCategorie(models.TransientModel):
             '311200', 'Sortie stock',            'asset_current'
         )
         stock_journal           = get_or_create_journal('Valorisation des stocks')
+=======
+        stock_valuation_account = self.env['account.account'].search(
+            [('code', '=', '611400')], limit=1
+        )
+        stock_input_account = self.env['account.account'].search(
+            [('code', '=', '611200')], limit=1
+        )
+        stock_output_account = self.env['account.account'].search(
+            [('code', '=', '311200')], limit=1
+        )
+        stock_journal = self.env['account.journal'].search(
+            [('name', '=', 'Valorisation des stocks')], limit=1
+        )
+
+        missing = []
+        if not stock_valuation_account: missing.append("Compte 611400 (valorisation stock)")
+        if not stock_input_account:     missing.append("Compte 611200 (entrée stock)")
+        if not stock_output_account:    missing.append("Compte 311200 (sortie stock)")
+        if not stock_journal:           missing.append("Journal 'Valorisation des stocks'")
+        if missing:
+            raise UserError(
+                "Paramètres comptables introuvables :\n"
+                + "\n".join(f"  • {m}" for m in missing)
+            )
+>>>>>>> d73611f92587a30e9f2d9161045ea32225056521
 
         errors        = []
         success_count = 0
@@ -433,8 +538,13 @@ class ImportCategorie(models.TransientModel):
                         parent_id = existing_category.id
                     else:
                         new_category = self.env['product.category'].create({
+<<<<<<< HEAD
                             'name':                                   category_name,
                             'parent_id':                              parent_id,
+=======
+                            'name':      category_name,
+                            'parent_id': parent_id,
+>>>>>>> d73611f92587a30e9f2d9161045ea32225056521
                             'property_cost_method':                   'average',
                             'property_valuation':                     'real_time',
                             'property_stock_valuation_account_id':    stock_valuation_account.id,
@@ -562,7 +672,11 @@ class ImportFacture(models.TransientModel):
                         'product_id':       product.id,
                         'product_qty':      record.qty_prv,
                         'price_unit':       record.prix_achat or 0,
+<<<<<<< HEAD
                         'package': record.package,
+=======
+                        'x_studio_package': record.package,
+>>>>>>> d73611f92587a30e9f2d9161045ea32225056521
                     })]
                 })
 
