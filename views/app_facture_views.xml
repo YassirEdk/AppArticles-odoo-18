@@ -118,6 +118,7 @@
         <field name="res_model">app.facture</field>
         <field name="view_mode">tree,form</field>
         <field name="view_id" ref="view_app_facture_tree"/>
+        <field name="context">{'search_default_not_validated': 1}</field>
         <field name="help" type="html">
             <p class="o_view_nocontent_smiling_face">No factures yet.</p>
             <p>Import your Excel file using the <b>Import</b> button.</p>

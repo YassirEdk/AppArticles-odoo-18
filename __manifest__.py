@@ -6,7 +6,8 @@
     'category': 'base',
     'version': '1.0',
     'description': """
-        AppArt for outletna
+        AppArt is a custom Odoo module designed to manage articles, categories, transfers, prices, and invoices. It provides a structured way to handle product information, pricing details, 
+        and transfer records within the Odoo environment.
     """,
     'author': 'Med Africa',
     'website': '',

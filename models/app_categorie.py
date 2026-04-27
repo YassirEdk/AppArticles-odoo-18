@@ -1,12 +1,12 @@
-from odoo import models, fields
+from odoo import models, fields, api
 
 
 class AppCategorie(models.Model):
-    _name = 'app.categorie'
+    _name        = 'app.categorie'
     _description = 'App Categorie'
-    _rec_name = 'sous_categor'
+    _rec_name    = 'sous_categor'
 
-    # ── Identity ─────────────────────────────────────────────────────────────
+    # ── Identity ──────────────────────────────────────────────────────────────
     marque = fields.Char(
         string='Marque',
         help='Brand / Marque',
@@ -24,7 +24,7 @@ class AppCategorie(models.Model):
         help='Sub-category (e.g. Dresses, Jeans)',
     )
 
-    # ── Hierarchy levels ─────────────────────────────────────────────────────
+    # ── Hierarchy levels ──────────────────────────────────────────────────────
     niveau_2 = fields.Char(
         string='Niveau 2',
         help='Category hierarchy level 2',
@@ -46,20 +46,28 @@ class AppCategorie(models.Model):
         help='Category hierarchy level 6',
     )
 
-    # ── Dates ────────────────────────────────────────────────────────────────
+    # ── Dates ─────────────────────────────────────────────────────────────────
     date_creation = fields.Datetime(
         string='Date Création',
         help='Record creation date',
     )
 
-    # ── Flags ────────────────────────────────────────────────────────────────
+    # ── Flags ─────────────────────────────────────────────────────────────────
     is_validate = fields.Boolean(
         string='IsValidate',
         help='Validation flag',
     )
 
-    # ── Description ──────────────────────────────────────────────────────────
+    # ── Description ───────────────────────────────────────────────────────────
     description = fields.Char(
         string='Description',
         help='Short description or import note',
     )
+
+    # ── ORM override — always stamp date_creation on creation ─────────────────
+    @api.model_create_multi
+    def create(self, vals_list):
+        for vals in vals_list:
+            if not vals.get('date_creation'):
+                vals['date_creation'] = fields.Datetime.now()
+        return super().create(vals_list)
