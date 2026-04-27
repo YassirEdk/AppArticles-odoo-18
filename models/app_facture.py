@@ -1,10 +1,10 @@
-from odoo import models, fields
+from odoo import models, fields, api
 
 
 class AppFacture(models.Model):
-    _name = 'app.facture'
+    _name        = 'app.facture'
     _description = 'App Facture'
-    _rec_name = 'description'
+    _rec_name    = 'description'
 
     # ── Identifiers ──────────────────────────────────────────────────────────
     barcode = fields.Char(
@@ -73,3 +73,11 @@ class AppFacture(models.Model):
         string='Is Validated',
         help='Validation flag (IsValidate)',
     )
+
+    # ── ORM override — always stamp date_creation on creation ─────────────────
+    @api.model_create_multi
+    def create(self, vals_list):
+        for vals in vals_list:
+            if not vals.get('date_creation'):
+                vals['date_creation'] = fields.Date.today()
+        return super().create(vals_list)

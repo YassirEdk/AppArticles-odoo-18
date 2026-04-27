@@ -87,267 +87,221 @@ class ImportArticle(models.TransientModel):
                 continue
 
             try:
-                # ── Category — find first segment anywhere, walk the rest down ─
-                def find_category_by_path(path):
-                    if not path:
-                        return False
-                    segments = [s.strip() for s in path.split('/') if s.strip()]
-                    if not segments:
-                        return False
-                    first = self.env['product.category'].search(
-                        [('name', '=', segments[0])], limit=1
-                    )
-                    if not first:
-                        return False
-                    if len(segments) == 1:
-                        return first
-                    parent_id = first.id
-                    category  = first
-                    for segment in segments[1:]:
-                        category = self.env['product.category'].search([
-                            ('name',      '=', segment),
-                            ('parent_id', '=', parent_id),
-                        ], limit=1)
-                        if not category:
+                with self.env.cr.savepoint():
+
+                    # ── Category ──────────────────────────────────────────────
+                    def find_category_by_path(path):
+                        if not path:
                             return False
-                        parent_id = category.id
-                    return category
+                        segments = [s.strip() for s in path.split('/') if s.strip()]
+                        if not segments:
+                            return False
+                        first = self.env['product.category'].search(
+                            [('name', '=', segments[0])], limit=1
+                        )
+                        if not first:
+                            return False
+                        if len(segments) == 1:
+                            return first
+                        parent_id = first.id
+                        category  = first
+                        for segment in segments[1:]:
+                            category = self.env['product.category'].search([
+                                ('name',      '=', segment),
+                                ('parent_id', '=', parent_id),
+                            ], limit=1)
+                            if not category:
+                                return False
+                            parent_id = category.id
+                        return category
 
-                category = find_category_by_path(record.categorie_nom_complet)
-                if not category:
-                    errors.append(
-                        f"[{record.nom}] Catégorie introuvable : '{record.categorie_nom_complet}'"
-                    )
-                    continue
-
-                # ── Tax (optional) ────────────────────────────────────────────
-                tax_name = False
-                if record.tva:
-                    tax_name = self.env['account.tax'].search(
-                        [('amount', '=', record.tva)], limit=1
-                    )
-                    if not tax_name:
+                    category = find_category_by_path(record.categorie_nom_complet)
+                    if not category:
                         errors.append(
-                            f"[{record.nom}] Taxe introuvable pour le taux : {record.tva}%"
+                            f"[{record.nom}] Catégorie introuvable : '{record.categorie_nom_complet}'"
                         )
                         continue
 
-                # ── Product template — search by name + category ──────────────
-                existing_product_template = self.env['product.template'].search([
-                    ('name',     '=', record.nom),
-                    ('categ_id', '=', category.id),
-                ], limit=1)
-
-                # ── Attribute helpers ─────────────────────────────────────────
-                def get_or_create_attribute(name):
-                    attribute = self.env['product.attribute'].search(
-                        [('name', '=', name)], limit=1
-                    )
-                    if not attribute:
-                        attribute = self.env['product.attribute'].create({'name': name})
-                    return attribute
-
-                def get_or_create_attribute_value(attribute, value):
-                    if not value:
-                        return False
-                    str_value = str(value).strip()
-                    existing_value = self.env['product.attribute.value'].search([
-                        ('name',         '=', str_value),
-                        ('attribute_id', '=', attribute.id)
-                    ], limit=1)
-                    if not existing_value:
-                        existing_value = self.env['product.attribute.value'].create({
-                            'name':         str_value,
-                            'attribute_id': attribute.id,
-                        })
-                    return existing_value
-
-                couleur_attribute    = get_or_create_attribute('Color')
-                collection_attribute = get_or_create_attribute('Collection')
-                size_attribute       = get_or_create_attribute('Size')
-
-                couleur_value    = get_or_create_attribute_value(couleur_attribute,    record.couleur)
-                size_value       = get_or_create_attribute_value(size_attribute,       record.taille)
-                collection_value = get_or_create_attribute_value(
-                    collection_attribute, getattr(record, 'collection', False)
-                )
-
-                has_variants = bool(couleur_value or size_value or collection_value)
-
-                # ── Parse & normalize image URLs ──────────────────────────────
-                urls = self._parse_image_urls(record.image_url)
-                if urls:
-                    cleaned_image_url = "\n".join(urls)
-                    if record.image_url != cleaned_image_url:
-                        record.write({'image_url': cleaned_image_url})
-
-                # ── Create template if missing ────────────────────────────────
-                if not existing_product_template:
-                    vals_list = {
-                        'name':           record.nom,
-                        'expense_policy': 'cost',
-                        'detailed_type':  'product',
-                        'categ_id':       category.id,
-                        'list_price':     record.sales_price or 0 if not has_variants else 0,
-                        'taxes_id':       [(6, 0, [tax_name.id])] if tax_name else [(6, 0, [])],
-                        'standard_price': record.prix_achat or 0 if not has_variants else 0,
-                    }
-                    # Add custom fields only if they exist on product.template
-                    tmpl_fields = self.env['product.template']._fields
-                    if record.hs_code_origine and 'hs_code' in tmpl_fields:
-                        vals_list['hs_code'] = record.hs_code_origine
-                    if record.marque and 'marque' in tmpl_fields:
-                        vals_list['marque'] = record.marque
-                    if record.origine and 'origine_pays' in tmpl_fields:
-                        vals_list['origine_pays'] = record.origine
-                    if record.composition and 'composition' in tmpl_fields:
-                        vals_list['composition'] = record.composition
-
-                    existing_product_template = self.env['product.template'].with_context(
-                        create_product_product=False
-                    ).create(vals_list)
-
-                # ── Attribute lines ───────────────────────────────────────────
-                def create_or_get_attribute_line(product_template, attribute, value):
-                    existing_line = self.env['product.template.attribute.line'].search([
-                        ('product_tmpl_id', '=', product_template.id),
-                        ('attribute_id',    '=', attribute.id)
-                    ], limit=1)
-                    if not existing_line:
-                        existing_line = self.env['product.template.attribute.line'].with_context(
-                            create_product_product=False
-                        ).create({
-                            'product_tmpl_id': product_template.id,
-                            'attribute_id':    attribute.id,
-                            'value_ids':       [(4, value.id)] if value else []
-                        })
-                    else:
-                        if value and value.id not in existing_line.value_ids.ids:
-                            existing_line.with_context(create_product_product=False).write(
-                                {'value_ids': [(4, value.id)]}
-                            )
-                    return existing_line
-
-                attribute_lines = {}
-                if couleur_value:
-                    attribute_lines['Color']      = create_or_get_attribute_line(
-                        existing_product_template, couleur_attribute, couleur_value
-                    )
-                if collection_value:
-                    attribute_lines['Collection'] = create_or_get_attribute_line(
-                        existing_product_template, collection_attribute, collection_value
-                    )
-                if size_value:
-                    attribute_lines['Size']       = create_or_get_attribute_line(
-                        existing_product_template, size_attribute, size_value
-                    )
-
-                # ── Template attribute values (PTAV) ──────────────────────────
-                def get_or_create_template_attribute_value(value, line, price_extra=0):
-                    if not value or not line:
-                        return False
-                    existing_ptav = self.env['product.template.attribute.value'].search([
-                        ('product_attribute_value_id', '=', value.id),
-                        ('attribute_line_id',          '=', line.id)
-                    ], limit=1)
-                    if not existing_ptav:
-                        existing_ptav = self.env['product.template.attribute.value'].create({
-                            'product_attribute_value_id': value.id,
-                            'attribute_line_id':          line.id,
-                            'product_tmpl_id':            existing_product_template.id,
-                            'price_extra':                price_extra,
-                        })
-                    else:
-                        if price_extra != 0:
-                            existing_ptav.write({'price_extra': price_extra})
-                    return existing_ptav
-
-                base_price      = existing_product_template.list_price or 0
-                variant_price   = float(record.sales_price or 0)
-                price_extra     = variant_price - base_price
-                ptav_values     = []
-                first_attribute = True
-
-                for attr_value, attr_line_key in [
-                    (couleur_value,    'Color'),
-                    (collection_value, 'Collection'),
-                    (size_value,       'Size'),
-                ]:
-                    if attr_value and attribute_lines.get(attr_line_key):
-                        ptav = get_or_create_template_attribute_value(
-                            attr_value,
-                            attribute_lines[attr_line_key],
-                            price_extra if first_attribute else 0
+                    # ── Tax (optional) ────────────────────────────────────────
+                    tax_name = False
+                    if record.tva:
+                        tax_name = self.env['account.tax'].search(
+                            [('amount', '=', record.tva)], limit=1
                         )
-                        if ptav:
-                            ptav_values.append(ptav.id)
-                            first_attribute = False
+                        if not tax_name:
+                            errors.append(
+                                f"[{record.nom}] Taxe introuvable : {record.tva}%"
+                            )
+                            continue
 
-                # ── Variant or simple product ─────────────────────────────────
-                if has_variants:
-                    existing_variant_with_attrs = False
-                    if ptav_values:
-                        all_variants = self.env['product.product'].search([
-                            ('product_tmpl_id', '=', existing_product_template.id)
-                        ])
-                        for variant in all_variants:
-                            if set(variant.product_template_attribute_value_ids.ids) == set(ptav_values):
-                                existing_variant_with_attrs = variant
+                    # ── Attribute helpers ─────────────────────────────────────
+                    def get_or_create_attribute(name):
+                        attr = self.env['product.attribute'].search(
+                            [('name', '=', name)], limit=1
+                        )
+                        if not attr:
+                            attr = self.env['product.attribute'].create({'name': name})
+                        return attr
+
+                    def get_or_create_attribute_value(attribute, value):
+                        if not value:
+                            return False
+                        str_value = str(value).strip()
+                        val = self.env['product.attribute.value'].search([
+                            ('name',         '=', str_value),
+                            ('attribute_id', '=', attribute.id)
+                        ], limit=1)
+                        if not val:
+                            val = self.env['product.attribute.value'].create({
+                                'name':         str_value,
+                                'attribute_id': attribute.id,
+                            })
+                        return val
+
+                    couleur_attribute = get_or_create_attribute('Color')
+                    size_attribute    = get_or_create_attribute('Size')
+
+                    couleur_value = get_or_create_attribute_value(
+                        couleur_attribute, record.couleur
+                    )
+                    size_value = get_or_create_attribute_value(
+                        size_attribute, record.taille
+                    )
+
+                    has_variants = bool(couleur_value or size_value)
+
+                    # ── Product template — find or create ─────────────────────
+                    existing_template = self.env['product.template'].search([
+                        ('name',     '=', record.nom),
+                        ('categ_id', '=', category.id),
+                    ], limit=1)
+
+                    if not existing_template:
+                        # Let Odoo create variants naturally (no create_product_product=False)
+                        template_vals = {
+                            'name':           record.nom,
+                            'detailed_type':  'product',
+                            'categ_id':       category.id,
+                            'expense_policy': 'cost',
+                            'list_price':     record.sales_price or 0,
+                            'standard_price': record.prix_achat or 0,
+                            'taxes_id':       [(6, 0, [tax_name.id])] if tax_name else [(6, 0, [])],
+                        }
+                        # Optional custom fields
+                        tmpl_fields = self.env['product.template']._fields
+                        if record.marque and 'x_studio_marque' in tmpl_fields:
+                            template_vals['x_studio_marque'] = record.marque
+                        if record.origine and 'x_studio_origine_pays' in tmpl_fields:
+                            template_vals['x_studio_origine_pays'] = record.origine
+                        if record.composition and 'x_studio_composition' in tmpl_fields:
+                            template_vals['x_studio_composition'] = record.composition
+                        if record.hs_code_origine and 'x_studio_hs_code' in tmpl_fields:
+                            template_vals['x_studio_hs_code'] = record.hs_code_origine
+
+                        # Add attribute lines directly in template creation
+                        attr_line_vals = []
+                        if couleur_value:
+                            attr_line_vals.append((0, 0, {
+                                'attribute_id': couleur_attribute.id,
+                                'value_ids':    [(4, couleur_value.id)],
+                            }))
+                        if size_value:
+                            attr_line_vals.append((0, 0, {
+                                'attribute_id': size_attribute.id,
+                                'value_ids':    [(4, size_value.id)],
+                            }))
+                        if attr_line_vals:
+                            template_vals['attribute_line_ids'] = attr_line_vals
+
+                        existing_template = self.env['product.template'].create(template_vals)
+
+                    else:
+                        # Template exists — add missing attribute values to lines
+                        if couleur_value:
+                            line = self.env['product.template.attribute.line'].search([
+                                ('product_tmpl_id', '=', existing_template.id),
+                                ('attribute_id',    '=', couleur_attribute.id),
+                            ], limit=1)
+                            if line:
+                                if couleur_value.id not in line.value_ids.ids:
+                                    line.write({'value_ids': [(4, couleur_value.id)]})
+                            else:
+                                self.env['product.template.attribute.line'].create({
+                                    'product_tmpl_id': existing_template.id,
+                                    'attribute_id':    couleur_attribute.id,
+                                    'value_ids':       [(4, couleur_value.id)],
+                                })
+
+                        if size_value:
+                            line = self.env['product.template.attribute.line'].search([
+                                ('product_tmpl_id', '=', existing_template.id),
+                                ('attribute_id',    '=', size_attribute.id),
+                            ], limit=1)
+                            if line:
+                                if size_value.id not in line.value_ids.ids:
+                                    line.write({'value_ids': [(4, size_value.id)]})
+                            else:
+                                self.env['product.template.attribute.line'].create({
+                                    'product_tmpl_id': existing_template.id,
+                                    'attribute_id':    size_attribute.id,
+                                    'value_ids':       [(4, size_value.id)],
+                                })
+
+                    # ── Find the variant Odoo created and update it ───────────
+                    # Odoo auto-creates variants when attribute lines are added
+                    # Find the variant matching this record's color + size
+                    variant = False
+                    if has_variants:
+                        for v in existing_template.product_variant_ids:
+                            ptav_ids  = v.product_template_attribute_value_ids
+                            val_names = ptav_ids.mapped('product_attribute_value_id.name')
+                            match_col = (
+                                not couleur_value or
+                                str(record.couleur).strip() in val_names
+                            )
+                            match_siz = (
+                                not size_value or
+                                str(record.taille).strip() in val_names
+                            )
+                            if match_col and match_siz:
+                                variant = v
                                 break
+                    else:
+                        variant = existing_template.product_variant_id
 
-                    variant_vals = {
-                        'default_code':   record.barcode,
-                        'barcode':        record.barcode,
-                        'standard_price': float(record.prix_achat or 0),
-                        'weight':         record.poids_net or 0,
-                    }
-
-                    if existing_variant_with_attrs:
-                        existing_variant_with_attrs.write(variant_vals)
-                    elif ptav_values:
-                        variant_vals.update({
-                            'product_tmpl_id': existing_product_template.id,
-                            'product_template_attribute_value_ids': [(6, 0, ptav_values)],
+                    if variant:
+                        variant.write({
+                            'default_code':   record.barcode,
+                            'barcode':        record.barcode,
+                            'standard_price': record.prix_achat or 0,
+                            'weight':         record.poids_net or 0,
                         })
-                        self.env['product.product'].create(variant_vals)
 
-                else:
-                    # ── Images → product.template + product.image gallery ─────
-                    if urls:
-                        if not existing_product_template.image_1920:
-                            image_data = self._url_to_b64(urls[0])
-                            if image_data:
-                                existing_product_template.write({'image_1920': image_data})
-
-                        existing_gallery_names = self.env['product.image'].search([
-                            ('product_tmpl_id', '=', existing_product_template.id),
-                        ]).mapped('name')
-
-                        for index, url in enumerate(urls, start=1):
-                            if url not in existing_gallery_names:
-                                image_data = self._url_to_b64(url)
+                    # ── Images (only for simple products) ────────────────────
+                    if not has_variants and record.image_url:
+                        urls = self._parse_image_urls(record.image_url)
+                        if urls:
+                            cleaned = "\n".join(urls)
+                            if record.image_url != cleaned:
+                                record.write({'image_url': cleaned})
+                            if not existing_template.image_1920:
+                                image_data = self._url_to_b64(urls[0])
                                 if image_data:
-                                    self.env['product.image'].create({
-                                        'product_tmpl_id': existing_product_template.id,
-                                        'name':            url,
-                                        'sequence':        index,
-                                        'image_1920':      image_data,
-                                    })
+                                    existing_template.write({'image_1920': image_data})
 
-                record.write({
-                    'is_product':    True,
-                    'is_barcode':    True,
-                    'date_creation': fields.Date.today(),
-                    'is_validate':   True,
-                })
-                success_count += 1
+                    record.write({
+                        'is_product':    True,
+                        'is_barcode':    True,
+                        'date_creation': fields.Date.today(),
+                        'is_validate':   True,
+                    })
+                    success_count += 1
 
             except Exception as e:
                 errors.append(f"[{record.nom}] Erreur inattendue : {str(e)}")
                 continue
 
         return self._return_summary(success_count, errors)
-
 
 # ══════════════════════════════════════════════════════════════════════════════
 # Import Categorie
@@ -483,98 +437,127 @@ class ImportFacture(models.TransientModel):
                 continue
 
             try:
-                # ── Partner ───────────────────────────────────────────────────
-                if not record.fournisseur_fact:
-                    errors.append(f"[{record.description}] Fournisseur manquant.")
-                    continue
+                with self.env.cr.savepoint():
 
-                partner = self.env['res.partner'].search(
-                    [('name', '=', record.fournisseur_fact)], limit=1
-                )
-                if not partner:
-                    partner = self.env['res.partner'].create(
-                        {'name': record.fournisseur_fact}
+                    # ── Partner — create if not found ─────────────────────────
+                    if not record.fournisseur_fact:
+                        errors.append(f"[{record.description}] Fournisseur manquant.")
+                        continue
+
+                    partner = self.env['res.partner'].search(
+                        [('name', '=', record.fournisseur_fact)], limit=1
                     )
+                    if not partner:
+                        partner = self.env['res.partner'].create({
+                            'name':          record.fournisseur_fact,
+                            'supplier_rank': 1,
+                        })
 
-                # ── Warehouse & picking type ──────────────────────────────────
-                if not record.entrepot_dest:
-                    errors.append(f"[{record.description}] Entrepôt destination manquant.")
-                    continue
+                    # ── Warehouse — create if not found ───────────────────────
+                    if not record.entrepot_dest:
+                        errors.append(f"[{record.description}] Entrepôt destination manquant.")
+                        continue
 
-                warehouse = self.env['stock.warehouse'].search(
-                    [('code', 'ilike', record.entrepot_dest)], limit=1
-                )
-                if not warehouse:
-                    errors.append(
-                        f"[{record.description}] Entrepôt introuvable : '{record.entrepot_dest}'."
+                    warehouse = self.env['stock.warehouse'].search(
+                        [('code', 'ilike', record.entrepot_dest.strip())], limit=1
                     )
-                    continue
+                    if not warehouse:
+                        warehouse = self.env['stock.warehouse'].create({
+                            'name': record.entrepot_dest.strip(),
+                            'code': record.entrepot_dest.strip()[:5].upper(),
+                        })
 
-                picking_type = self.env['stock.picking.type'].search(
-                    [('warehouse_id', '=', warehouse.id)], limit=1
-                )
-                if not picking_type:
-                    errors.append(
-                        f"[{record.description}] Aucun type d'opération trouvé "
-                        f"pour l'entrepôt '{warehouse.name}'."
+                    picking_type = self.env['stock.picking.type'].search(
+                        [('warehouse_id', '=', warehouse.id),
+                         ('code',         '=', 'incoming')],
+                        limit=1
                     )
-                    continue
+                    if not picking_type:
+                        errors.append(
+                            f"[{record.description}] Aucun type d'opération trouvé "
+                            f"pour l'entrepôt '{warehouse.name}'."
+                        )
+                        continue
 
-                # ── Product ───────────────────────────────────────────────────
-                if not record.barcode:
-                    errors.append(f"[{record.description}] Code-barres manquant.")
-                    continue
+                    # ── Product — match by default_code OR barcode ────────────
+                    if not record.barcode:
+                        errors.append(f"[{record.description}] Code-barres manquant.")
+                        continue
 
-                product = self.env['product.product'].search(
-                    [('default_code', '=', record.barcode)], limit=1
-                )
-                if not product:
-                    errors.append(
-                        f"[{record.description}] Code-barres '{record.barcode}' "
-                        f"introuvable dans Odoo."
+                    product = self.env['product.product'].search(
+                        ['|',
+                         ('default_code', '=', record.barcode.strip()),
+                         ('barcode',      '=', record.barcode.strip())],
+                        limit=1
                     )
-                    continue
+                    if not product:
+                        errors.append(
+                            f"[{record.description}] Code-barres '{record.barcode}' "
+                            f"introuvable dans Odoo."
+                        )
+                        continue
 
-                # ── Currency ──────────────────────────────────────────────────
-                currency = self.env['res.currency'].search(
-                    [('name', 'ilike', record.currency)], limit=1
-                ) if record.currency else self.env.company.currency_id
+                    # ── Currency — exact match with fallbacks ─────────────────
+                    currency = False
+                    if record.currency:
+                        currency = self.env['res.currency'].search(
+                            [('name',   '=',  record.currency.strip().upper()),
+                             ('active', 'in', [True, False])],
+                            limit=1
+                        )
+                    if not currency:
+                        currency = self.env.company.currency_id
+                    if not currency:
+                        currency = self.env['res.currency'].search(
+                            [('name', '=', 'EUR')], limit=1
+                        )
+                    if not currency:
+                        errors.append(f"[{record.description}] Devise introuvable.")
+                        continue
 
-                # ── Purchase order (RFQ) ──────────────────────────────────────
-                rfq = self.env['purchase.order'].search([
-                    ('partner_id', '=', partner.id),
-                    ('origin',     '=', record.num_dossier_import),
-                    ('state',      '=', 'draft'),
-                ], limit=1)
+                    # ── Purchase order (RFQ) — group by dossier + partner ─────
+                    rfq = self.env['purchase.order'].search([
+                        ('partner_id', '=', partner.id),
+                        ('origin',     '=', record.num_dossier_import),
+                        ('state',      '=', 'draft'),
+                    ], limit=1)
 
-                if not rfq:
-                    rfq = self.env['purchase.order'].create({
-                        'partner_id':      partner.id,
-                        'picking_type_id': picking_type.id,
-                        'date_planned':    record.date_prev,
-                        'origin':          record.num_dossier_import,
-                        'currency_id':     currency.id,
+                    if not rfq:
+                        rfq = self.env['purchase.order'].create({
+                            'partner_id':      partner.id,
+                            'picking_type_id': picking_type.id,
+                            'origin':          record.num_dossier_import,
+                            'currency_id':     currency.id,
+                            'date_planned':    record.date_prev or fields.Date.today(),
+                        })
+
+                    # ── Order line ────────────────────────────────────────────
+                    # Package is stored in the line name so it's visible
+                    # directly on the purchase order without a custom field
+                    line_name = (
+                        f"[{record.package}] {product.display_name}"
+                        if record.package
+                        else product.display_name
+                    )
+                    rfq.write({
+                        'order_line': [(0, 0, {
+                            'product_id':  product.id,
+                            'product_qty': record.qty_prv   or 1.0,
+                            'price_unit':  record.prix_achat or 0.0,
+                            'name':        line_name,
+                        })]
                     })
 
-                # ── Order line ────────────────────────────────────────────────
-                rfq.write({
-                    'order_line': [(0, 0, {
-                        'product_id':       product.id,
-                        'product_qty':      record.qty_prv,
-                        'price_unit':       record.prix_achat or 0,
-                        'package': record.package,
-                    })]
-                })
-
-                record.write({
-                    'is_validate':   True,
-                    'date_creation': fields.Date.today(),
-                })
-                success_count += 1
+                    record.write({
+                        'is_validate':   True,
+                        'date_creation': fields.Date.today(),
+                    })
+                    success_count += 1
 
             except Exception as e:
                 errors.append(
-                    f"[{record.description or record.barcode}] Erreur inattendue : {str(e)}"
+                    f"[{record.description or record.barcode}] "
+                    f"Erreur inattendue : {str(e)}"
                 )
                 continue
 
@@ -696,114 +679,156 @@ class ImportTransfer(models.TransientModel):
         errors        = []
         success_count = 0
 
+        def get_or_create_location(path):
+            if not path:
+                return False
+            parts     = [p.strip() for p in path.split('/') if p.strip()]
+            parent_id = None
+            location  = False
+            for part in parts:
+                location = self.env['stock.location'].search([
+                    ('name',        '=', part),
+                    ('location_id', '=', parent_id),
+                ], limit=1)
+                if not location:
+                    location = self.env['stock.location'].create({
+                        'name':        part,
+                        'location_id': parent_id,
+                        'usage':       'internal',
+                    })
+                parent_id = location.id
+            return location
+
         for record in records:
             if record.is_validate:
                 continue
 
             try:
-                # ── Source location ───────────────────────────────────────────
-                if not record.emplacement_origine:
-                    errors.append(f"[{record.barcode}] Emplacement d'origine manquant.")
-                    continue
+                with self.env.cr.savepoint():
 
-                location_src = self.env['stock.location'].search(
-                    [('complete_name', 'ilike', record.emplacement_origine),
-                     ('usage', '=', 'internal')],
-                    limit=1
-                )
-                if not location_src:
-                    errors.append(
-                        f"[{record.barcode}] Emplacement d'origine introuvable : "
-                        f"'{record.emplacement_origine}'."
+                    # ── Source location ───────────────────────────────────────
+                    if not record.emplacement_origine:
+                        errors.append(f"[{record.barcode}] Emplacement d'origine manquant.")
+                        continue
+
+                    location_src = get_or_create_location(record.emplacement_origine)
+                    if not location_src:
+                        errors.append(
+                            f"[{record.barcode}] Emplacement d'origine introuvable : "
+                            f"'{record.emplacement_origine}'."
+                        )
+                        continue
+
+                    # ── Destination location — create if not found ────────────
+                    if not record.emplacement_destination:
+                        errors.append(f"[{record.barcode}] Emplacement de destination manquant.")
+                        continue
+
+                    location_dest = get_or_create_location(record.emplacement_destination)
+                    if not location_dest:
+                        errors.append(
+                            f"[{record.barcode}] Emplacement de destination introuvable : "
+                            f"'{record.emplacement_destination}'."
+                        )
+                        continue
+
+                    # ── Picking type — find internal for this warehouse ────────
+                    wh_code      = record.emplacement_origine.split('/')[0].strip()
+                    warehouse    = self.env['stock.warehouse'].search(
+                        [('code', '=', wh_code)], limit=1
                     )
-                    continue
+                    picking_type = False
+                    if warehouse:
+                        picking_type = self.env['stock.picking.type'].search([
+                            ('warehouse_id', '=', warehouse.id),
+                            ('code',         '=', 'internal'),
+                        ], limit=1)
+                    if not picking_type:
+                        picking_type = self.env['stock.picking.type'].search(
+                            [('code', '=', 'internal')], limit=1
+                        )
+                    if not picking_type:
+                        errors.append(f"[{record.barcode}] Aucun type d'opération interne trouvé.")
+                        continue
 
-                # ── Destination location ──────────────────────────────────────
-                if not record.emplacement_destination:
-                    errors.append(f"[{record.barcode}] Emplacement de destination manquant.")
-                    continue
+                    # ── Product ───────────────────────────────────────────────
+                    if not record.barcode:
+                        errors.append(f"[{record.description}] Code-barres manquant.")
+                        continue
 
-                location_dest = self.env['stock.location'].search(
-                    [('complete_name', 'ilike', record.emplacement_destination),
-                     ('usage', '=', 'internal')],
-                    limit=1
-                )
-                if not location_dest:
-                    errors.append(
-                        f"[{record.barcode}] Emplacement de destination introuvable : "
-                        f"'{record.emplacement_destination}'."
+                    product = self.env['product.product'].search(
+                        ['|',
+                         ('default_code', '=', record.barcode.strip()),
+                         ('barcode',      '=', record.barcode.strip())],
+                        limit=1
                     )
-                    continue
+                    if not product:
+                        errors.append(
+                            f"[{record.barcode}] Code-barres '{record.barcode}' "
+                            f"introuvable dans Odoo."
+                        )
+                        continue
 
-                # ── Picking type ──────────────────────────────────────────────
-                picking_type = self.env['stock.picking.type'].search(
-                    [('code', '=', 'internal'),
-                     ('warehouse_id.lot_stock_id', '=', location_src.id)],
-                    limit=1
-                ) or self.env['stock.picking.type'].search(
-                    [('code', '=', 'internal')], limit=1
-                )
-                if not picking_type:
-                    errors.append(f"[{record.barcode}] Aucun type d'opération interne trouvé.")
-                    continue
+                    # ── Contact (optional) ────────────────────────────────────
+                    partner = False
+                    if record.contact:
+                        partner = self.env['res.partner'].search(
+                            [('name', '=', record.contact)], limit=1
+                        )
 
-                # ── Product ───────────────────────────────────────────────────
-                if not record.barcode:
-                    errors.append(f"[{record.description}] Code-barres manquant.")
-                    continue
+                    # ── Find or create stock picking ──────────────────────────
+                    picking = False
+                    if record.picking:
+                        picking = self.env['stock.picking'].search([
+                            ('name',            '=', record.picking),
+                            ('picking_type_id', '=', picking_type.id),
+                            ('state', 'not in', ['done', 'cancel']),
+                        ], limit=1)
 
-                product = self.env['product.product'].search(
-                    [('default_code', '=', record.barcode)], limit=1
-                )
-                if not product:
-                    errors.append(
-                        f"[{record.barcode}] Code-barres '{record.barcode}' "
-                        f"introuvable dans Odoo."
-                    )
-                    continue
+                    if not picking:
+                        picking = self.env['stock.picking'].create({
+                            'picking_type_id':  picking_type.id,
+                            'location_id':      location_src.id,
+                            'location_dest_id': location_dest.id,
+                            'partner_id':       partner.id if partner else False,
+                            'origin':           record.picking or False,
+                            'scheduled_date':   record.derniere_importation or fields.Date.today(),
+                        })
 
-                # ── Contact (optional) ────────────────────────────────────────
-                partner = False
-                if record.contact:
-                    partner = self.env['res.partner'].search(
-                        [('name', '=', record.contact)], limit=1
-                    )
-
-                # ── Find or create stock picking ──────────────────────────────
-                picking = False
-                if record.picking:
-                    picking = self.env['stock.picking'].search([
-                        ('name',            '=', record.picking),
-                        ('picking_type_id', '=', picking_type.id),
-                        ('state', 'not in', ['done', 'cancel']),
-                    ], limit=1)
-
-                if not picking:
-                    picking = self.env['stock.picking'].create({
-                        'picking_type_id':  picking_type.id,
+                    # ── Move line ─────────────────────────────────────────────
+                    self.env['stock.move'].create({
+                        'name':             product.display_name,
+                        'picking_id':       picking.id,
+                        'product_id':       product.id,
+                        'product_uom_qty':  record.demande,
+                        'product_uom':      product.uom_id.id,
                         'location_id':      location_src.id,
                         'location_dest_id': location_dest.id,
-                        'partner_id':       partner.id if partner else False,
-                        'origin':           record.picking or False,
-                        'scheduled_date':   record.derniere_importation or fields.Date.today(),
                     })
 
-                # ── Move line ─────────────────────────────────────────────────
-                self.env['stock.move'].create({
-                    'name':             product.display_name,
-                    'picking_id':       picking.id,
-                    'product_id':       product.id,
-                    'product_uom_qty':  record.demande,
-                    'product_uom':      product.uom_id.id,
-                    'location_id':      location_src.id,
-                    'location_dest_id': location_dest.id,
-                })
+                    # ── Confirm picking ───────────────────────────────────────
+                    if picking.state == 'draft':
+                        picking.action_confirm()
 
-                record.write({
-                    'is_validate':          True,
-                    'derniere_importation': fields.Date.today(),
-                })
-                success_count += 1
+                    # ── Assign / reserve stock ────────────────────────────────
+                    if picking.state in ['confirmed', 'waiting']:
+                        picking.action_assign()
+
+                    # ── Force set quantity and validate ───────────────────────
+                    for move in picking.move_ids:
+                        qty_field = 'quantity' if 'quantity' in move._fields else 'quantity_done'
+                        move.write({qty_field: move.product_uom_qty})
+
+                    picking.with_context(
+                        skip_backorder=True,
+                        skip_immediate=True,
+                    ).button_validate()
+
+                    record.write({
+                        'is_validate':          True,
+                        'derniere_importation': fields.Date.today(),
+                    })
+                    success_count += 1
 
             except Exception as e:
                 errors.append(
