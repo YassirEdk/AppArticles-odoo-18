@@ -5,7 +5,8 @@
         <field name="name">app.transfer.tree</field>
         <field name="model">app.transfer</field>
         <field name="arch" type="xml">
-            <tree string="App Transfer" editable="bottom">
+            <!-- removed editable="bottom" so tree is readonly -->
+            <tree string="App Transfer">
                 <field name="derniere_importation"/>
                 <field name="contact"/>
                 <field name="picking"/>

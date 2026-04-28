@@ -177,7 +177,6 @@ class ImportArticle(models.TransientModel):
                     ], limit=1)
 
                     if not existing_template:
-                        # Let Odoo create variants naturally (no create_product_product=False)
                         template_vals = {
                             'name':           record.nom,
                             'detailed_type':  'product',
@@ -187,6 +186,7 @@ class ImportArticle(models.TransientModel):
                             'standard_price': record.prix_achat or 0,
                             'taxes_id':       [(6, 0, [tax_name.id])] if tax_name else [(6, 0, [])],
                         }
+
                         # Optional custom fields
                         tmpl_fields = self.env['product.template']._fields
                         if record.marque and 'x_studio_marque' in tmpl_fields:
@@ -198,7 +198,8 @@ class ImportArticle(models.TransientModel):
                         if record.hs_code_origine and 'x_studio_hs_code' in tmpl_fields:
                             template_vals['x_studio_hs_code'] = record.hs_code_origine
 
-                        # Add attribute lines directly in template creation
+                        # Add attribute lines in template creation
+                        # so Odoo auto-generates variants correctly
                         attr_line_vals = []
                         if couleur_value:
                             attr_line_vals.append((0, 0, {
@@ -247,28 +248,34 @@ class ImportArticle(models.TransientModel):
                                     'value_ids':       [(4, size_value.id)],
                                 })
 
-                    # ── Find the variant Odoo created and update it ───────────
-                    # Odoo auto-creates variants when attribute lines are added
-                    # Find the variant matching this record's color + size
-                    variant = False
+                    # ── Find the auto-created variant matching color + size ────
+                    # Filter by attribute ID to avoid confusion between
+                    # variants sharing the same size but different colors
+                    # e.g. Chambray Blue/30 vs Mint Turquoise/30
+                    variant      = False
+                    target_color = str(record.couleur).strip() if record.couleur else None
+                    target_size  = str(record.taille).strip()  if record.taille  else None
+
                     if has_variants:
                         for v in existing_template.product_variant_ids:
-                            ptav_ids  = v.product_template_attribute_value_ids
-                            val_names = ptav_ids.mapped('product_attribute_value_id.name')
-                            match_col = (
-                                not couleur_value or
-                                str(record.couleur).strip() in val_names
-                            )
-                            match_siz = (
-                                not size_value or
-                                str(record.taille).strip() in val_names
-                            )
+                            ptav       = v.product_template_attribute_value_ids
+                            color_vals = ptav.filtered(
+                                lambda p: p.attribute_id.id == couleur_attribute.id
+                            ).mapped('product_attribute_value_id.name')
+                            size_vals  = ptav.filtered(
+                                lambda p: p.attribute_id.id == size_attribute.id
+                            ).mapped('product_attribute_value_id.name')
+
+                            match_col = not target_color or target_color in color_vals
+                            match_siz = not target_size  or target_size  in size_vals
+
                             if match_col and match_siz:
                                 variant = v
                                 break
                     else:
                         variant = existing_template.product_variant_id
 
+                    # ── Update variant with barcode and price ─────────────────
                     if variant:
                         variant.write({
                             'default_code':   record.barcode,
@@ -277,7 +284,7 @@ class ImportArticle(models.TransientModel):
                             'weight':         record.poids_net or 0,
                         })
 
-                    # ── Images (only for simple products) ────────────────────
+                    # ── Images (simple products only) ─────────────────────────
                     if not has_variants and record.image_url:
                         urls = self._parse_image_urls(record.image_url)
                         if urls:
@@ -679,25 +686,21 @@ class ImportTransfer(models.TransientModel):
         errors        = []
         success_count = 0
 
-        def get_or_create_location(path):
+        def find_location(path):
+            """
+            Find a location by EXACT full path only.
+            'WH-ES/Stock/A-01-L1-B01' matches.
+            'A-01-L1-B01' or 'Stock/A-01-L1-B01' do NOT match.
+            """
             if not path:
                 return False
-            parts     = [p.strip() for p in path.split('/') if p.strip()]
-            parent_id = None
-            location  = False
-            for part in parts:
-                location = self.env['stock.location'].search([
-                    ('name',        '=', part),
-                    ('location_id', '=', parent_id),
-                ], limit=1)
-                if not location:
-                    location = self.env['stock.location'].create({
-                        'name':        part,
-                        'location_id': parent_id,
-                        'usage':       'internal',
-                    })
-                parent_id = location.id
-            return location
+            path = path.strip()
+            location = self.env['stock.location'].search(
+                [('complete_name', '=', path),
+                 ('usage', 'in', ['internal', 'view'])],
+                limit=1
+            )
+            return location or False
 
         for record in records:
             if record.is_validate:
@@ -706,33 +709,35 @@ class ImportTransfer(models.TransientModel):
             try:
                 with self.env.cr.savepoint():
 
-                    # ── Source location ───────────────────────────────────────
+                    # ── Source location — must exist with full path ────────────
                     if not record.emplacement_origine:
                         errors.append(f"[{record.barcode}] Emplacement d'origine manquant.")
                         continue
 
-                    location_src = get_or_create_location(record.emplacement_origine)
+                    location_src = find_location(record.emplacement_origine)
                     if not location_src:
                         errors.append(
                             f"[{record.barcode}] Emplacement d'origine introuvable : "
-                            f"'{record.emplacement_origine}'."
+                            f"'{record.emplacement_origine}' — "
+                            f"veuillez saisir le chemin complet ex: 'WH-ES/Stock/A-01-L1-B01'"
                         )
                         continue
 
-                    # ── Destination location — create if not found ────────────
+                    # ── Destination location — must exist with full path ───────
                     if not record.emplacement_destination:
                         errors.append(f"[{record.barcode}] Emplacement de destination manquant.")
                         continue
 
-                    location_dest = get_or_create_location(record.emplacement_destination)
+                    location_dest = find_location(record.emplacement_destination)
                     if not location_dest:
                         errors.append(
                             f"[{record.barcode}] Emplacement de destination introuvable : "
-                            f"'{record.emplacement_destination}'."
+                            f"'{record.emplacement_destination}' — "
+                            f"veuillez saisir le chemin complet ex: 'WH-ES/Stock/A-01-L1-B01'"
                         )
                         continue
 
-                    # ── Picking type — find internal for this warehouse ────────
+                    # ── Picking type ──────────────────────────────────────────
                     wh_code      = record.emplacement_origine.split('/')[0].strip()
                     warehouse    = self.env['stock.warehouse'].search(
                         [('code', '=', wh_code)], limit=1
@@ -766,6 +771,25 @@ class ImportTransfer(models.TransientModel):
                         errors.append(
                             f"[{record.barcode}] Code-barres '{record.barcode}' "
                             f"introuvable dans Odoo."
+                        )
+                        continue
+
+                    # ── Check available stock ─────────────────────────────────
+                    quant         = self.env['stock.quant'].search([
+                        ('product_id',  '=', product.id),
+                        ('location_id', '=', location_src.id),
+                    ], limit=1)
+                    available_qty = quant.quantity          if quant else 0.0
+                    reserved_qty  = quant.reserved_quantity if quant else 0.0
+                    free_qty      = available_qty - reserved_qty
+
+                    if record.demande > free_qty:
+                        errors.append(
+                            f"[{record.barcode}] Stock insuffisant à "
+                            f"'{location_src.complete_name}' : "
+                            f"demande={record.demande}, "
+                            f"disponible={free_qty} "
+                            f"(total={available_qty}, réservé={reserved_qty})"
                         )
                         continue
 
