@@ -5,49 +5,38 @@
         <field name="name">app.article.tree</field>
         <field name="model">app.article</field>
         <field name="arch" type="xml">
-            <tree string="App Articles" decoration-muted="not is_validate">
-
-                <field name="image_preview" widget="html" optional="show"/>
-
-                <field name="barcode"     optional="show"/>
-                <field name="article_id"  optional="hide"/>
-                <field name="itemid"      optional="show"/>
-
+            <tree string="App Articles" decoration-muted="is_validate">
+                <field name="image_preview"         widget="html" optional="show"/>
+                <field name="barcode"               optional="show"/>
+                <field name="article_id"            optional="hide"/>
+                <field name="itemid"                optional="show"/>
                 <field name="nom"/>
-                <field name="marque"      optional="show"/>
-
+                <field name="marque"                optional="show"/>
                 <field name="categorie_nom_complet" optional="show"/>
                 <field name="style"                 optional="hide"/>
                 <field name="libelle_style"         optional="show"/>
                 <field name="sequence"              optional="hide"/>
-
-                <field name="couleur"         optional="show"/>
-                <field name="libelle_couleur" optional="hide"/>
-                <field name="taille"          optional="show"/>
-                <field name="libelle_taille"  optional="hide"/>
-                <field name="composition"     optional="hide"/>
-                <field name="poids_net"       optional="hide"/>
-
-                <field name="origine"         optional="show"/>
-                <field name="hs_code_origine" optional="hide"/>
-                <field name="fournisseur"     optional="hide"/>
-                <field name="lot_fabrication" optional="hide"/>
-
-                <field name="prix_achat"    optional="show"/>
-                <field name="sales_price"   optional="show"/>
-                <field name="currency_code" optional="hide"/>
-                <field name="tva"           optional="hide"/>
-                <field name="purchunit"     optional="hide"/>
-
-                <field name="date_creation" optional="hide"/>
-                <field name="dlc"           optional="hide"/>
-
-                <field name="is_barcode"  optional="hide"/>
-                <field name="is_product"  optional="hide"/>
-                <field name="is_validate" optional="show"/>
-
-                <field name="image_url" optional="hide"/>
-
+                <field name="couleur"               optional="show"/>
+                <field name="libelle_couleur"       optional="hide"/>
+                <field name="taille"                optional="show"/>
+                <field name="libelle_taille"        optional="hide"/>
+                <field name="composition"           optional="hide"/>
+                <field name="poids_net"             optional="hide"/>
+                <field name="origine"               optional="show"/>
+                <field name="hs_code_origine"       optional="hide"/>
+                <field name="fournisseur"           optional="hide"/>
+                <field name="lot_fabrication"       optional="hide"/>
+                <field name="prix_achat"            optional="show"/>
+                <field name="sales_price"           optional="show"/>
+                <field name="currency_code"         optional="hide"/>
+                <field name="tva"                   optional="hide"/>
+                <field name="purchunit"             optional="hide"/>
+                <field name="date_creation"         optional="hide"/>
+                <field name="dlc"                   optional="hide"/>
+                <field name="is_barcode"            optional="hide"/>
+                <field name="is_product"            optional="hide"/>
+                <field name="is_validate"           optional="show"/>
+                <field name="image_url"             optional="hide"/>
             </tree>
         </field>
     </record>
@@ -59,59 +48,59 @@
             <form string="Article">
                 <sheet>
                     <div style="text-align:center;margin-bottom:12px;">
-                        <field name="image_preview" widget="html"/>
+                        <field name="image_preview" widget="html" readonly="1"/>
                     </div>
                     <group>
                         <group string="Identifiers">
-                            <field name="barcode"/>
-                            <field name="article_id"/>
-                            <field name="itemid"/>
-                            <field name="image_url"/>
+                            <field name="barcode"               readonly="is_validate"/>
+                            <field name="article_id"            readonly="is_validate"/>
+                            <field name="itemid"                readonly="is_validate"/>
+                            <field name="image_url"             readonly="is_validate"/>
                         </group>
                         <group string="Product">
-                            <field name="nom"/>
-                            <field name="marque"/>
-                            <field name="categorie_nom_complet"/>
-                            <field name="style"/>
-                            <field name="libelle_style"/>
-                            <field name="sequence"/>
+                            <field name="nom"                   readonly="is_validate"/>
+                            <field name="marque"                readonly="is_validate"/>
+                            <field name="categorie_nom_complet" readonly="is_validate"/>
+                            <field name="style"                 readonly="is_validate"/>
+                            <field name="libelle_style"         readonly="is_validate"/>
+                            <field name="sequence"              readonly="is_validate"/>
                         </group>
                     </group>
                     <group>
                         <group string="Variant">
-                            <field name="couleur"/>
-                            <field name="libelle_couleur"/>
-                            <field name="taille"/>
-                            <field name="libelle_taille"/>
-                            <field name="composition"/>
-                            <field name="poids_net"/>
+                            <field name="couleur"               readonly="is_validate"/>
+                            <field name="libelle_couleur"       readonly="is_validate"/>
+                            <field name="taille"                readonly="is_validate"/>
+                            <field name="libelle_taille"        readonly="is_validate"/>
+                            <field name="composition"           readonly="is_validate"/>
+                            <field name="poids_net"             readonly="is_validate"/>
                         </group>
                         <group string="Origin &amp; Supply">
-                            <field name="origine"/>
-                            <field name="hs_code_origine"/>
-                            <field name="fournisseur"/>
-                            <field name="lot_fabrication"/>
+                            <field name="origine"               readonly="is_validate"/>
+                            <field name="hs_code_origine"       readonly="is_validate"/>
+                            <field name="fournisseur"           readonly="is_validate"/>
+                            <field name="lot_fabrication"       readonly="is_validate"/>
                         </group>
                     </group>
                     <group>
                         <group string="Commercial">
-                            <field name="prix_achat"/>
-                            <field name="sales_price"/>
-                            <field name="currency_code"/>
-                            <field name="tva"/>
-                            <field name="purchunit"/>
+                            <field name="prix_achat"            readonly="is_validate"/>
+                            <field name="sales_price"           readonly="is_validate"/>
+                            <field name="currency_code"         readonly="is_validate"/>
+                            <field name="tva"                   readonly="is_validate"/>
+                            <field name="purchunit"             readonly="is_validate"/>
                         </group>
                         <group string="Dates &amp; Flags">
-                            <field name="date_creation"/>
-                            <field name="dlc"/>
-                            <field name="is_barcode"/>
-                            <field name="is_product"/>
-                            <field name="is_validate"/>
+                            <field name="date_creation"         readonly="is_validate"/>
+                            <field name="dlc"                   readonly="is_validate"/>
+                            <field name="is_barcode"            readonly="is_validate"/>
+                            <field name="is_product"            readonly="is_validate"/>
+                            <field name="is_validate"           readonly="1"/>
                         </group>
                     </group>
                     <group string="Descriptions">
-                        <field name="description"/>
-                        <field name="description_en"/>
+                        <field name="description"               readonly="is_validate"/>
+                        <field name="description_en"            readonly="is_validate"/>
                     </group>
                 </sheet>
             </form>
@@ -145,7 +134,6 @@
         <field name="res_model">app.article</field>
         <field name="view_mode">tree,form</field>
         <field name="view_id" ref="view_app_article_tree"/>
-        <!-- Default filter: show only non-validated records -->
         <field name="context">{'search_default_not_validated': 1}</field>
         <field name="help" type="html">
             <p class="o_view_nocontent_smiling_face">No articles yet.</p>

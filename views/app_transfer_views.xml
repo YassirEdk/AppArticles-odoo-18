@@ -5,8 +5,7 @@
         <field name="name">app.transfer.tree</field>
         <field name="model">app.transfer</field>
         <field name="arch" type="xml">
-            <!-- removed editable="bottom" so tree is readonly -->
-            <tree string="App Transfer">
+            <tree string="App Transfer" decoration-muted="is_validate">
                 <field name="derniere_importation"/>
                 <field name="contact"/>
                 <field name="picking"/>
@@ -28,21 +27,40 @@
                 <sheet>
                     <group>
                         <group>
-                            <field name="derniere_importation"/>
-                            <field name="contact"/>
-                            <field name="picking"/>
-                            <field name="emplacement_origine"/>
-                            <field name="emplacement_destination"/>
+                            <field name="derniere_importation"   readonly="is_validate"/>
+                            <field name="contact"                readonly="is_validate"/>
+                            <field name="picking"                readonly="is_validate"/>
+                            <field name="emplacement_origine"    readonly="is_validate"/>
+                            <field name="emplacement_destination" readonly="is_validate"/>
                         </group>
                         <group>
-                            <field name="barcode"/>
-                            <field name="demande"/>
-                            <field name="is_validate"/>
-                            <field name="description"/>
+                            <field name="barcode"                readonly="is_validate"/>
+                            <field name="demande"                readonly="is_validate"/>
+                            <field name="description"            readonly="is_validate"/>
+                            <field name="is_validate"            readonly="1"/>
                         </group>
                     </group>
                 </sheet>
             </form>
+        </field>
+    </record>
+
+    <record id="view_app_transfer_search" model="ir.ui.view">
+        <field name="name">app.transfer.search</field>
+        <field name="model">app.transfer</field>
+        <field name="arch" type="xml">
+            <search string="Search Transfers">
+                <field name="barcode"/>
+                <field name="contact"/>
+                <field name="emplacement_origine"/>
+                <field name="emplacement_destination"/>
+                <filter string="Validated"     name="validated"     domain="[('is_validate','=',True)]"/>
+                <filter string="Not Validated" name="not_validated" domain="[('is_validate','=',False)]"/>
+                <group expand="0" string="Group By">
+                    <filter string="Contact" name="group_contact" context="{'group_by':'contact'}"/>
+                    <filter string="Origin"  name="group_origine" context="{'group_by':'emplacement_origine'}"/>
+                </group>
+            </search>
         </field>
     </record>
 
@@ -51,6 +69,7 @@
         <field name="res_model">app.transfer</field>
         <field name="view_mode">tree,form</field>
         <field name="view_id" ref="view_app_transfer_tree"/>
+        <field name="context">{'search_default_not_validated': 1}</field>
     </record>
 
 </odoo>
