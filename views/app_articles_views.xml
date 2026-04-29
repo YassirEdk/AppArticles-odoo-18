@@ -6,37 +6,37 @@
         <field name="model">app.article</field>
         <field name="arch" type="xml">
             <tree string="App Articles" decoration-muted="is_validate">
-                <field name="image_preview"         widget="html" optional="show"/>
-                <field name="barcode"               optional="show"/>
-                <field name="article_id"            optional="hide"/>
-                <field name="itemid"                optional="show"/>
+                <field name="image_preview"           widget="html" optional="show"/>
+                <field name="barcode"                 optional="show"/>
+                <field name="article_id"              optional="hide"/>
+                <field name="x_studio_item_id"        optional="show"/>
                 <field name="nom"/>
-                <field name="marque"                optional="show"/>
-                <field name="categorie_nom_complet" optional="show"/>
-                <field name="style"                 optional="hide"/>
-                <field name="libelle_style"         optional="show"/>
-                <field name="sequence"              optional="hide"/>
-                <field name="couleur"               optional="show"/>
-                <field name="libelle_couleur"       optional="hide"/>
-                <field name="taille"                optional="show"/>
-                <field name="libelle_taille"        optional="hide"/>
-                <field name="composition"           optional="hide"/>
-                <field name="poids_net"             optional="hide"/>
-                <field name="origine"               optional="show"/>
-                <field name="hs_code_origine"       optional="hide"/>
-                <field name="fournisseur"           optional="hide"/>
-                <field name="lot_fabrication"       optional="hide"/>
-                <field name="prix_achat"            optional="show"/>
-                <field name="sales_price"           optional="show"/>
-                <field name="currency_code"         optional="hide"/>
-                <field name="tva"                   optional="hide"/>
-                <field name="purchunit"             optional="hide"/>
-                <field name="date_creation"         optional="hide"/>
-                <field name="dlc"                   optional="hide"/>
-                <field name="is_barcode"            optional="hide"/>
-                <field name="is_product"            optional="hide"/>
-                <field name="is_validate"           optional="show"/>
-                <field name="image_url"             optional="hide"/>
+                <field name="x_studio_marque"         optional="show"/>
+                <field name="categorie_nom_complet"   optional="show"/>
+                <field name="style"                   optional="hide"/>
+                <field name="libelle_style"           optional="show"/>
+                <field name="sequence"                optional="hide"/>
+                <field name="couleur"                 optional="show"/>
+                <field name="libelle_couleur"         optional="hide"/>
+                <field name="taille"                  optional="show"/>
+                <field name="libelle_taille"          optional="hide"/>
+                <field name="x_studio_composition"   optional="hide"/>
+                <field name="poids_net"               optional="hide"/>
+                <field name="x_studio_origine_pays"  optional="show"/>
+                <field name="x_studio_hs_code"       optional="hide"/>
+                <field name="fournisseur"             optional="hide"/>
+                <field name="lot_fabrication"         optional="hide"/>
+                <field name="prix_achat"              optional="show"/>
+                <field name="sales_price"             optional="show"/>
+                <field name="currency_code"           optional="hide"/>
+                <field name="tva"                     optional="hide"/>
+                <field name="purchunit"               optional="hide"/>
+                <field name="date_creation"           optional="hide"/>
+                <field name="dlc"                     optional="hide"/>
+                <field name="is_barcode"              optional="hide"/>
+                <field name="is_product"              optional="hide"/>
+                <field name="is_validate"             optional="show"/>
+                <field name="x_studio_image1"         optional="hide"/>
             </tree>
         </field>
     </record>
@@ -54,12 +54,12 @@
                         <group string="Identifiers">
                             <field name="barcode"               readonly="is_validate"/>
                             <field name="article_id"            readonly="is_validate"/>
-                            <field name="itemid"                readonly="is_validate"/>
-                            <field name="image_url"             readonly="is_validate"/>
+                            <field name="x_studio_item_id"      readonly="is_validate"/>
+                            <field name="x_studio_image1"       readonly="is_validate"/>
                         </group>
                         <group string="Product">
                             <field name="nom"                   readonly="is_validate"/>
-                            <field name="marque"                readonly="is_validate"/>
+                            <field name="x_studio_marque"       readonly="is_validate"/>
                             <field name="categorie_nom_complet" readonly="is_validate"/>
                             <field name="style"                 readonly="is_validate"/>
                             <field name="libelle_style"         readonly="is_validate"/>
@@ -72,12 +72,12 @@
                             <field name="libelle_couleur"       readonly="is_validate"/>
                             <field name="taille"                readonly="is_validate"/>
                             <field name="libelle_taille"        readonly="is_validate"/>
-                            <field name="composition"           readonly="is_validate"/>
+                            <field name="x_studio_composition"  readonly="is_validate"/>
                             <field name="poids_net"             readonly="is_validate"/>
                         </group>
                         <group string="Origin &amp; Supply">
-                            <field name="origine"               readonly="is_validate"/>
-                            <field name="hs_code_origine"       readonly="is_validate"/>
+                            <field name="x_studio_origine_pays" readonly="is_validate"/>
+                            <field name="x_studio_hs_code"      readonly="is_validate"/>
                             <field name="fournisseur"           readonly="is_validate"/>
                             <field name="lot_fabrication"       readonly="is_validate"/>
                         </group>
@@ -114,16 +114,16 @@
             <search string="Search Articles">
                 <field name="nom"/>
                 <field name="barcode"/>
-                <field name="itemid"/>
-                <field name="marque"/>
+                <field name="x_studio_item_id"/>
+                <field name="x_studio_marque"/>
                 <field name="categorie_nom_complet"/>
                 <field name="fournisseur"/>
                 <filter string="Validated"     name="validated"     domain="[('is_validate','=',True)]"/>
                 <filter string="Not Validated" name="not_validated" domain="[('is_validate','=',False)]"/>
                 <group expand="0" string="Group By">
-                    <filter string="Brand"    name="group_marque"    context="{'group_by':'marque'}"/>
+                    <filter string="Brand"    name="group_marque"    context="{'group_by':'x_studio_marque'}"/>
                     <filter string="Category" name="group_categorie" context="{'group_by':'categorie_nom_complet'}"/>
-                    <filter string="Origin"   name="group_origine"   context="{'group_by':'origine'}"/>
+                    <filter string="Origin"   name="group_origine"   context="{'group_by':'x_studio_origine_pays'}"/>
                 </group>
             </search>
         </field>

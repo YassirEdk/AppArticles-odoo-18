@@ -12,7 +12,11 @@
     'author': 'Med Africa',
     'website': '',
     'category': '',
-    'depends': ['base','queue_job',],
+    
+    'depends': [
+        'base','product','stock','purchase','account','sale',
+        ],
+
     'data': [
         'security/ir.model.access.csv',
         'views/import_actions_views.xml',

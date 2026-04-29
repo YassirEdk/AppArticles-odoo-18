@@ -178,28 +178,22 @@ class ImportArticle(models.TransientModel):
 
                     if not existing_template:
                         template_vals = {
-                            'name':           record.nom,
-                            'detailed_type':  'product',
-                            'categ_id':       category.id,
-                            'expense_policy': 'cost',
-                            'list_price':     record.sales_price or 0,
-                            'standard_price': record.prix_achat or 0,
-                            'taxes_id':       [(6, 0, [tax_name.id])] if tax_name else [(6, 0, [])],
+                            'name':                  record.nom,
+                            'detailed_type':         'product',
+                            'categ_id':              category.id,
+                            'expense_policy':        'cost',
+                            'list_price':            record.sales_price or 0,
+                            'standard_price':        record.prix_achat  or 0,
+                            'taxes_id':              [(6, 0, [tax_name.id])] if tax_name else [(6, 0, [])],
+                            # ── x_studio_* fields read by prestashop_product.py ─
+                            'x_studio_item_id':      record.x_studio_item_id      or '',
+                            'x_studio_marque':       record.x_studio_marque       or '',
+                            'x_studio_hs_code':      record.x_studio_hs_code      or '',
+                            'x_studio_origine_pays': record.x_studio_origine_pays or '',
+                            'x_studio_composition':  record.x_studio_composition  or '',
                         }
 
-                        # Optional custom fields
-                        tmpl_fields = self.env['product.template']._fields
-                        if record.marque and 'x_studio_marque' in tmpl_fields:
-                            template_vals['x_studio_marque'] = record.marque
-                        if record.origine and 'x_studio_origine_pays' in tmpl_fields:
-                            template_vals['x_studio_origine_pays'] = record.origine
-                        if record.composition and 'x_studio_composition' in tmpl_fields:
-                            template_vals['x_studio_composition'] = record.composition
-                        if record.hs_code_origine and 'x_studio_hs_code' in tmpl_fields:
-                            template_vals['x_studio_hs_code'] = record.hs_code_origine
-
-                        # Add attribute lines in template creation
-                        # so Odoo auto-generates variants correctly
+                        # Add attribute lines so Odoo auto-generates variants
                         attr_line_vals = []
                         if couleur_value:
                             attr_line_vals.append((0, 0, {
@@ -217,7 +211,16 @@ class ImportArticle(models.TransientModel):
                         existing_template = self.env['product.template'].create(template_vals)
 
                     else:
-                        # Template exists — add missing attribute values to lines
+                        # Template exists — update x_studio_* fields
+                        existing_template.write({
+                            'x_studio_item_id':      record.x_studio_item_id      or existing_template.x_studio_item_id,
+                            'x_studio_marque':       record.x_studio_marque       or existing_template.x_studio_marque,
+                            'x_studio_hs_code':      record.x_studio_hs_code      or existing_template.x_studio_hs_code,
+                            'x_studio_origine_pays': record.x_studio_origine_pays or existing_template.x_studio_origine_pays,
+                            'x_studio_composition':  record.x_studio_composition  or existing_template.x_studio_composition,
+                        })
+
+                        # Add missing attribute values to lines
                         if couleur_value:
                             line = self.env['product.template.attribute.line'].search([
                                 ('product_tmpl_id', '=', existing_template.id),
@@ -249,9 +252,6 @@ class ImportArticle(models.TransientModel):
                                 })
 
                     # ── Find the auto-created variant matching color + size ────
-                    # Filter by attribute ID to avoid confusion between
-                    # variants sharing the same size but different colors
-                    # e.g. Chambray Blue/30 vs Mint Turquoise/30
                     variant      = False
                     target_color = str(record.couleur).strip() if record.couleur else None
                     target_size  = str(record.taille).strip()  if record.taille  else None
@@ -275,22 +275,29 @@ class ImportArticle(models.TransientModel):
                     else:
                         variant = existing_template.product_variant_id
 
-                    # ── Update variant with barcode and price ─────────────────
+                    # ── Update variant ────────────────────────────────────────
                     if variant:
-                        variant.write({
+                        variant_vals = {
                             'default_code':   record.barcode,
                             'barcode':        record.barcode,
                             'standard_price': record.prix_achat or 0,
-                            'weight':         record.poids_net or 0,
-                        })
+                            'weight':         record.poids_net  or 0,
+                        }
+                        # x_studio_image1 read by prestashop_product.py
+                        # as semicolon-separated URLs for image upload
+                        if record.x_studio_image1:
+                            urls = self._parse_image_urls(record.x_studio_image1)
+                            if urls:
+                                variant_vals['x_studio_image1'] = ';'.join(urls)
+                        variant.write(variant_vals)
 
-                    # ── Images (simple products only) ─────────────────────────
-                    if not has_variants and record.image_url:
-                        urls = self._parse_image_urls(record.image_url)
+                    # ── Images on template (simple products only) ─────────────
+                    if not has_variants and record.x_studio_image1:
+                        urls = self._parse_image_urls(record.x_studio_image1)
                         if urls:
                             cleaned = "\n".join(urls)
-                            if record.image_url != cleaned:
-                                record.write({'image_url': cleaned})
+                            if record.x_studio_image1 != cleaned:
+                                record.write({'x_studio_image1': cleaned})
                             if not existing_template.image_1920:
                                 image_data = self._url_to_b64(urls[0])
                                 if image_data:
@@ -309,6 +316,7 @@ class ImportArticle(models.TransientModel):
                 continue
 
         return self._return_summary(success_count, errors)
+
 
 # ══════════════════════════════════════════════════════════════════════════════
 # Import Categorie
@@ -486,7 +494,7 @@ class ImportFacture(models.TransientModel):
                         )
                         continue
 
-                    # ── Product — match by default_code OR barcode ────────────
+                    # ── Product ───────────────────────────────────────────────
                     if not record.barcode:
                         errors.append(f"[{record.description}] Code-barres manquant.")
                         continue
@@ -504,7 +512,7 @@ class ImportFacture(models.TransientModel):
                         )
                         continue
 
-                    # ── Currency — exact match with fallbacks ─────────────────
+                    # ── Currency ──────────────────────────────────────────────
                     currency = False
                     if record.currency:
                         currency = self.env['res.currency'].search(
@@ -522,7 +530,7 @@ class ImportFacture(models.TransientModel):
                         errors.append(f"[{record.description}] Devise introuvable.")
                         continue
 
-                    # ── Purchase order (RFQ) — group by dossier + partner ─────
+                    # ── Purchase order (RFQ) ──────────────────────────────────
                     rfq = self.env['purchase.order'].search([
                         ('partner_id', '=', partner.id),
                         ('origin',     '=', record.num_dossier_import),
@@ -539,8 +547,6 @@ class ImportFacture(models.TransientModel):
                         })
 
                     # ── Order line ────────────────────────────────────────────
-                    # Package is stored in the line name so it's visible
-                    # directly on the purchase order without a custom field
                     line_name = (
                         f"[{record.package}] {product.display_name}"
                         if record.package
@@ -687,16 +693,11 @@ class ImportTransfer(models.TransientModel):
         success_count = 0
 
         def find_location(path):
-            """
-            Find a location by EXACT full path only.
-            'WH-ES/Stock/A-01-L1-B01' matches.
-            'A-01-L1-B01' or 'Stock/A-01-L1-B01' do NOT match.
-            """
             if not path:
                 return False
             path = path.strip()
             location = self.env['stock.location'].search(
-                [('complete_name', '=', path),
+                [('complete_name', '=',  path),
                  ('usage', 'in', ['internal', 'view'])],
                 limit=1
             )
@@ -709,7 +710,7 @@ class ImportTransfer(models.TransientModel):
             try:
                 with self.env.cr.savepoint():
 
-                    # ── Source location — must exist with full path ────────────
+                    # ── Source location ───────────────────────────────────────
                     if not record.emplacement_origine:
                         errors.append(f"[{record.barcode}] Emplacement d'origine manquant.")
                         continue
@@ -723,7 +724,7 @@ class ImportTransfer(models.TransientModel):
                         )
                         continue
 
-                    # ── Destination location — must exist with full path ───────
+                    # ── Destination location ──────────────────────────────────
                     if not record.emplacement_destination:
                         errors.append(f"[{record.barcode}] Emplacement de destination manquant.")
                         continue

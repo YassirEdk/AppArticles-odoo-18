@@ -16,9 +16,11 @@ class AppArticle(models.Model):
         string='ID',
         help='Internal numeric identifier (ID)',
     )
-    itemid = fields.Char(
+    x_studio_item_id = fields.Char(
         string='Item ID',
         help='Item reference code (ITEMID)',
+        copy=False,
+        index=True,
     )
 
     # ── Classification ───────────────────────────────────────────────────────
@@ -45,7 +47,7 @@ class AppArticle(models.Model):
         required=True,
         help='Product name (Nom)',
     )
-    marque = fields.Char(
+    x_studio_marque = fields.Char(
         string='Brand',
         help='Brand / Marque',
     )
@@ -75,7 +77,7 @@ class AppArticle(models.Model):
         string='Size Label',
         help='Size display label (Libellé taille)',
     )
-    composition = fields.Char(
+    x_studio_composition = fields.Char(
         string='Composition',
         help='Material composition (Composition)',
     )
@@ -86,11 +88,11 @@ class AppArticle(models.Model):
     )
 
     # ── Origin & supply chain ────────────────────────────────────────────────
-    origine = fields.Char(
+    x_studio_origine_pays = fields.Char(
         string='Origin (Country)',
         help='Country of origin (Origine ( Pays))',
     )
-    hs_code_origine = fields.Char(
+    x_studio_hs_code = fields.Char(
         string='HS Code Origin',
         help='Harmonised tariff code (HS CODE Origine)',
     )
@@ -153,9 +155,11 @@ class AppArticle(models.Model):
     )
 
     # ── Images ───────────────────────────────────────────────────────────────
-    image_url = fields.Text(
+    x_studio_image1 = fields.Text(
         string='Image URLs',
-        help='One URL per line. Normalized automatically on save.',
+        help='One URL per line. Normalized automatically on save. '
+             'Used by PrestaShop sync as semicolon-separated URLs.',
+        index=True,
     )
     image_preview = fields.Html(
         string='Image Preview',
@@ -169,13 +173,6 @@ class AppArticle(models.Model):
 
     @staticmethod
     def _parse_urls(raw):
-        """
-        Parse image URLs tolerating any separator or broken formatting:
-          - Semicolon-separated:  url1;url2;url3
-          - Newline-separated:    url1\\nurl2\\nurl3
-          - Broken across lines:  https://\\noutletna/\\nimg/\\n1.jpg;url2
-        Returns a list of clean, whitespace-free full URLs.
-        """
         if not raw:
             return []
         parts   = re.split(r'[;\n]', str(raw))
@@ -186,12 +183,10 @@ class AppArticle(models.Model):
             if not stripped:
                 continue
             if stripped.lower().startswith('http'):
-                # New URL starting — flush previous if any
                 if current:
                     urls.append(re.sub(r'\s+', '', current))
                 current = stripped
             else:
-                # Fragment — continuation of previous URL broken across lines
                 current += stripped
         if current:
             urls.append(re.sub(r'\s+', '', current))
@@ -199,31 +194,29 @@ class AppArticle(models.Model):
 
     @staticmethod
     def _normalize(raw):
-        """Parse and rejoin as clean newline-separated string."""
         return "\n".join(AppArticle._parse_urls(raw))
 
-    # ── ORM overrides — normalize image_url BEFORE saving ────────────────────
+    # ── ORM overrides ─────────────────────────────────────────────────────────
 
     @api.model_create_multi
     def create(self, vals_list):
         for vals in vals_list:
-            if vals.get('image_url'):
-                vals['image_url'] = AppArticle._normalize(vals['image_url'])
+            if vals.get('x_studio_image1'):
+                vals['x_studio_image1'] = AppArticle._normalize(vals['x_studio_image1'])
         return super().create(vals_list)
 
     def write(self, vals):
-        if vals.get('image_url'):
-            vals['image_url'] = AppArticle._normalize(vals['image_url'])
+        if vals.get('x_studio_image1'):
+            vals['x_studio_image1'] = AppArticle._normalize(vals['x_studio_image1'])
         return super().write(vals)
 
     # ── Computed fields ───────────────────────────────────────────────────────
 
-    @api.depends('image_url')
+    @api.depends('x_studio_image1')
     def _compute_image_preview(self):
         for rec in self:
-            urls = AppArticle._parse_urls(rec.image_url)
+            urls = AppArticle._parse_urls(rec.x_studio_image1)
             if urls:
-                # Strip whitespace defensively in case field was set via direct SQL
                 clean_url = re.sub(r'\s+', '', urls[0])
                 rec.image_preview = (
                     '<img src="%s" loading="lazy" '
@@ -236,4 +229,56 @@ class AppArticle(models.Model):
     def get_all_image_urls(self):
         """Returns a clean list of all image URLs. Used by PrestaShop sync."""
         self.ensure_one()
-        return AppArticle._parse_urls(self.image_url)
+        return AppArticle._parse_urls(self.x_studio_image1)
+
+
+# ══════════════════════════════════════════════════════════════════════════════
+# product.template — fields used by prestashop_product.py
+# ══════════════════════════════════════════════════════════════════════════════
+
+class ProductTemplateAppArt(models.Model):
+    _inherit = 'product.template'
+
+    x_studio_item_id = fields.Char(
+        string='Item ID',
+        copy=False,
+        index=True,
+    )
+    x_studio_marque = fields.Char(
+        string='Marque',
+    )
+    x_studio_hs_code = fields.Char(
+        string='HS Code',
+    )
+    x_studio_origine_pays = fields.Char(
+        string='Origine Pays',
+    )
+    x_studio_composition = fields.Char(
+        string='Composition',
+    )
+
+
+# ══════════════════════════════════════════════════════════════════════════════
+# product.product — fields used by prestashop_product.py
+# ══════════════════════════════════════════════════════════════════════════════
+
+class ProductProductAppArt(models.Model):
+    _inherit = 'product.product'
+
+    x_studio_image1 = fields.Text(
+        string='Image URLs',
+        index=True,
+    )
+
+
+# ══════════════════════════════════════════════════════════════════════════════
+# account.move — fields used by prestashop_product.py
+# ══════════════════════════════════════════════════════════════════════════════
+
+class AccountMoveAppArt(models.Model):
+    _inherit = 'account.move'
+
+    x_studio_synchronise = fields.Integer(
+        string='Synchronisé PrestaShop',
+        default=0,
+    )
