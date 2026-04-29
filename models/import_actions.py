@@ -96,24 +96,47 @@ class ImportArticle(models.TransientModel):
                         segments = [s.strip() for s in path.split('/') if s.strip()]
                         if not segments:
                             return False
-                        first = self.env['product.category'].search(
-                            [('name', '=', segments[0])], limit=1
+
+                        # Strategy 1: exact complete_name match
+                        # e.g. 'Women / Sports / Casual shoes' matches exactly
+                        category = self.env['product.category'].search(
+                            [('complete_name', '=', path.strip())], limit=1
                         )
-                        if not first:
-                            return False
-                        if len(segments) == 1:
-                            return first
-                        parent_id = first.id
-                        category  = first
-                        for segment in segments[1:]:
-                            category = self.env['product.category'].search([
-                                ('name',      '=', segment),
-                                ('parent_id', '=', parent_id),
-                            ], limit=1)
-                            if not category:
-                                return False
-                            parent_id = category.id
-                        return category
+                        if category:
+                            return category
+
+                        # Strategy 2: complete_name ends with our path
+                        # e.g. 'Brand / Women / Sports / Casual shoes'
+                        # ends with 'Women / Sports / Casual shoes'
+                        all_cats = self.env['product.category'].search(
+                            [('name', '=', segments[-1])]
+                        )
+                        for cat in all_cats:
+                            cn = cat.complete_name or ''
+                            if cn.endswith(' / ' + path.strip()):
+                                return cat
+
+                        # Strategy 3: walk from first segment found anywhere
+                        firsts = self.env['product.category'].search(
+                            [('name', '=', segments[0])]
+                        )
+                        for first in firsts:
+                            parent_id = first.id
+                            category  = first
+                            found     = True
+                            for segment in segments[1:]:
+                                category = self.env['product.category'].search([
+                                    ('name',      '=', segment),
+                                    ('parent_id', '=', parent_id),
+                                ], limit=1)
+                                if not category:
+                                    found = False
+                                    break
+                                parent_id = category.id
+                            if found and category:
+                                return category
+
+                        return False
 
                     category = find_category_by_path(record.categorie_nom_complet)
                     if not category:
@@ -185,7 +208,6 @@ class ImportArticle(models.TransientModel):
                             'list_price':            record.sales_price or 0,
                             'standard_price':        record.prix_achat  or 0,
                             'taxes_id':              [(6, 0, [tax_name.id])] if tax_name else [(6, 0, [])],
-                            # ── x_studio_* fields read by prestashop_product.py ─
                             'x_studio_item_id':      record.x_studio_item_id      or '',
                             'x_studio_marque':       record.x_studio_marque       or '',
                             'x_studio_hs_code':      record.x_studio_hs_code      or '',
@@ -193,7 +215,6 @@ class ImportArticle(models.TransientModel):
                             'x_studio_composition':  record.x_studio_composition  or '',
                         }
 
-                        # Add attribute lines so Odoo auto-generates variants
                         attr_line_vals = []
                         if couleur_value:
                             attr_line_vals.append((0, 0, {
@@ -211,7 +232,6 @@ class ImportArticle(models.TransientModel):
                         existing_template = self.env['product.template'].create(template_vals)
 
                     else:
-                        # Template exists — update x_studio_* fields
                         existing_template.write({
                             'x_studio_item_id':      record.x_studio_item_id      or existing_template.x_studio_item_id,
                             'x_studio_marque':       record.x_studio_marque       or existing_template.x_studio_marque,
@@ -220,7 +240,6 @@ class ImportArticle(models.TransientModel):
                             'x_studio_composition':  record.x_studio_composition  or existing_template.x_studio_composition,
                         })
 
-                        # Add missing attribute values to lines
                         if couleur_value:
                             line = self.env['product.template.attribute.line'].search([
                                 ('product_tmpl_id', '=', existing_template.id),
@@ -275,7 +294,6 @@ class ImportArticle(models.TransientModel):
                     else:
                         variant = existing_template.product_variant_id
 
-                    # ── Update variant ────────────────────────────────────────
                     if variant:
                         variant_vals = {
                             'default_code':   record.barcode,
@@ -283,15 +301,12 @@ class ImportArticle(models.TransientModel):
                             'standard_price': record.prix_achat or 0,
                             'weight':         record.poids_net  or 0,
                         }
-                        # x_studio_image1 read by prestashop_product.py
-                        # as semicolon-separated URLs for image upload
                         if record.x_studio_image1:
                             urls = self._parse_image_urls(record.x_studio_image1)
                             if urls:
                                 variant_vals['x_studio_image1'] = ';'.join(urls)
                         variant.write(variant_vals)
 
-                    # ── Images on template (simple products only) ─────────────
                     if not has_variants and record.x_studio_image1:
                         urls = self._parse_image_urls(record.x_studio_image1)
                         if urls:
@@ -334,7 +349,6 @@ class ImportCategorie(models.TransientModel):
         if not records:
             raise UserError("Aucun enregistrement sélectionné.")
 
-        # ── Accounting config — create if not found ───────────────────────────
         def get_or_create_account(code, name, account_type):
             account = self.env['account.account'].search(
                 [('code', '=', code)], limit=1
@@ -378,8 +392,11 @@ class ImportCategorie(models.TransientModel):
                 continue
 
             try:
+                # ── Build category hierarchy WITHOUT marque ────────────────────
+                # app.article.categorie_nom_complet paths do NOT include marque
+                # e.g. 'Women / Sports / Casual shoes' not 'Brand / Women / ...'
+                # So we skip marque and start from gender
                 category_list = [
-                    record.marque,
                     record.gender,
                     record.type,
                     record.sous_categor,
@@ -454,7 +471,6 @@ class ImportFacture(models.TransientModel):
             try:
                 with self.env.cr.savepoint():
 
-                    # ── Partner — create if not found ─────────────────────────
                     if not record.fournisseur_fact:
                         errors.append(f"[{record.description}] Fournisseur manquant.")
                         continue
@@ -468,7 +484,6 @@ class ImportFacture(models.TransientModel):
                             'supplier_rank': 1,
                         })
 
-                    # ── Warehouse — create if not found ───────────────────────
                     if not record.entrepot_dest:
                         errors.append(f"[{record.description}] Entrepôt destination manquant.")
                         continue
@@ -494,7 +509,6 @@ class ImportFacture(models.TransientModel):
                         )
                         continue
 
-                    # ── Product ───────────────────────────────────────────────
                     if not record.barcode:
                         errors.append(f"[{record.description}] Code-barres manquant.")
                         continue
@@ -512,7 +526,6 @@ class ImportFacture(models.TransientModel):
                         )
                         continue
 
-                    # ── Currency ──────────────────────────────────────────────
                     currency = False
                     if record.currency:
                         currency = self.env['res.currency'].search(
@@ -530,7 +543,6 @@ class ImportFacture(models.TransientModel):
                         errors.append(f"[{record.description}] Devise introuvable.")
                         continue
 
-                    # ── Purchase order (RFQ) ──────────────────────────────────
                     rfq = self.env['purchase.order'].search([
                         ('partner_id', '=', partner.id),
                         ('origin',     '=', record.num_dossier_import),
@@ -546,7 +558,6 @@ class ImportFacture(models.TransientModel):
                             'date_planned':    record.date_prev or fields.Date.today(),
                         })
 
-                    # ── Order line ────────────────────────────────────────────
                     line_name = (
                         f"[{record.package}] {product.display_name}"
                         if record.package
@@ -601,7 +612,6 @@ class ImportPrix(models.TransientModel):
                 continue
 
             try:
-                # ── Pricelist ─────────────────────────────────────────────────
                 if not record.groupe_de_prix:
                     errors.append(f"[{record.reference_article}] Groupe de prix manquant.")
                     continue
@@ -616,7 +626,6 @@ class ImportPrix(models.TransientModel):
                     )
                     continue
 
-                # ── Product ───────────────────────────────────────────────────
                 if not record.code_barre:
                     errors.append(f"[{record.reference_article}] Code-barres manquant.")
                     continue
@@ -631,7 +640,6 @@ class ImportPrix(models.TransientModel):
                     )
                     continue
 
-                # ── Expire overlapping item ───────────────────────────────────
                 existing_item = self.env['product.pricelist.item'].search([
                     ('pricelist_id', '=', pricelist.id),
                     ('product_id',   '=', product.id),
@@ -645,7 +653,6 @@ class ImportPrix(models.TransientModel):
                         ).date()
                     })
 
-                # ── Create new pricelist item ─────────────────────────────────
                 self.env['product.pricelist.item'].create({
                     'applied_on':    '0_product_variant',
                     'pricelist_id':  pricelist.id,
@@ -710,7 +717,6 @@ class ImportTransfer(models.TransientModel):
             try:
                 with self.env.cr.savepoint():
 
-                    # ── Source location ───────────────────────────────────────
                     if not record.emplacement_origine:
                         errors.append(f"[{record.barcode}] Emplacement d'origine manquant.")
                         continue
@@ -724,7 +730,6 @@ class ImportTransfer(models.TransientModel):
                         )
                         continue
 
-                    # ── Destination location ──────────────────────────────────
                     if not record.emplacement_destination:
                         errors.append(f"[{record.barcode}] Emplacement de destination manquant.")
                         continue
@@ -738,7 +743,6 @@ class ImportTransfer(models.TransientModel):
                         )
                         continue
 
-                    # ── Picking type ──────────────────────────────────────────
                     wh_code      = record.emplacement_origine.split('/')[0].strip()
                     warehouse    = self.env['stock.warehouse'].search(
                         [('code', '=', wh_code)], limit=1
@@ -757,7 +761,6 @@ class ImportTransfer(models.TransientModel):
                         errors.append(f"[{record.barcode}] Aucun type d'opération interne trouvé.")
                         continue
 
-                    # ── Product ───────────────────────────────────────────────
                     if not record.barcode:
                         errors.append(f"[{record.description}] Code-barres manquant.")
                         continue
@@ -775,7 +778,6 @@ class ImportTransfer(models.TransientModel):
                         )
                         continue
 
-                    # ── Check available stock ─────────────────────────────────
                     quant         = self.env['stock.quant'].search([
                         ('product_id',  '=', product.id),
                         ('location_id', '=', location_src.id),
@@ -794,14 +796,12 @@ class ImportTransfer(models.TransientModel):
                         )
                         continue
 
-                    # ── Contact (optional) ────────────────────────────────────
                     partner = False
                     if record.contact:
                         partner = self.env['res.partner'].search(
                             [('name', '=', record.contact)], limit=1
                         )
 
-                    # ── Find or create stock picking ──────────────────────────
                     picking = False
                     if record.picking:
                         picking = self.env['stock.picking'].search([
@@ -820,7 +820,6 @@ class ImportTransfer(models.TransientModel):
                             'scheduled_date':   record.derniere_importation or fields.Date.today(),
                         })
 
-                    # ── Move line ─────────────────────────────────────────────
                     self.env['stock.move'].create({
                         'name':             product.display_name,
                         'picking_id':       picking.id,
@@ -831,15 +830,12 @@ class ImportTransfer(models.TransientModel):
                         'location_dest_id': location_dest.id,
                     })
 
-                    # ── Confirm picking ───────────────────────────────────────
                     if picking.state == 'draft':
                         picking.action_confirm()
 
-                    # ── Assign / reserve stock ────────────────────────────────
                     if picking.state in ['confirmed', 'waiting']:
                         picking.action_assign()
 
-                    # ── Force set quantity and validate ───────────────────────
                     for move in picking.move_ids:
                         qty_field = 'quantity' if 'quantity' in move._fields else 'quantity_done'
                         move.write({qty_field: move.product_uom_qty})

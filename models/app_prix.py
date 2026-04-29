@@ -37,3 +37,6 @@ class AppPrix(models.Model):
     description = fields.Char(
         string='Description',
     )
+    sequence = fields.Char(
+        string='Séquence',
+    )
