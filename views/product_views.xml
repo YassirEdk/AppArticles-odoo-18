@@ -9,9 +9,9 @@
         <field name="arch" type="xml">
             <xpath expr="//sheet" position="inside">
                 <group string="App Article Info">
-                    <field name="x_studio_item_id"      string="Item ID"/>
-                    <field name="x_studio_marque"       string="Marque"/>
-                    <field name="x_studio_origine_pays" string="Origine"/>
+                    <field name="x_studio_item_id"      string="Item ID" readonly="1"/>
+                    <field name="x_studio_marque"       string="Marque" readonly="1"/>
+                    <field name="x_studio_origine_pays" string="Origine" readonly="1"/>
                     <field name="image_urls_display" string="Image URLs" widget="text" readonly="1"/>
                 </group>
             </xpath>
