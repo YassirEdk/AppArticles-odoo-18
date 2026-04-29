@@ -26,6 +26,7 @@
         'views/app_transfer_views.xml',
         'views/app_prix_views.xml',
         'views/app_articles_menus.xml',
+        'views/product_views.xml',
     ],
     'installable': True,
     'application': True,

@@ -5,17 +5,19 @@
         <field name="name">app.prix.tree</field>
         <field name="model">app.prix</field>
         <field name="arch" type="xml">
-            <tree string="App Prix" editable="bottom">
+            <tree string="App Prix" decoration-muted="is_validate">
                 <field name="date_creation"/>
+                <field name="sequence"/>
                 <field name="groupe_de_prix"/>
                 <field name="reference_article"/>
                 <field name="code_barre"/>
                 <field name="date_du"/>
                 <field name="date_au"/>
                 <field name="prix_de_vente"/>
-                <field name="currency"/>
+                <field name="quantite_min"/>
+                <field name="currency"    optional="hide"/>
                 <field name="is_validate"/>
-                <field name="description"/>
+                <field name="description" optional="hide"/>
             </tree>
         </field>
     </record>
@@ -27,23 +29,50 @@
             <form string="App Prix">
                 <sheet>
                     <group>
-                        <group>
-                            <field name="date_creation"/>
-                            <field name="groupe_de_prix"/>
-                            <field name="reference_article"/>
-                            <field name="code_barre"/>
-                            <field name="date_du"/>
+                        <group string="Identification">
+                            <field name="sequence"          readonly="is_validate"/>
+                            <field name="reference_article" readonly="is_validate"/>
+                            <field name="groupe_de_prix"    readonly="is_validate"/>
+                            <field name="code_barre"        readonly="is_validate"/>
                         </group>
-                        <group>
-                            <field name="date_au"/>
-                            <field name="prix_de_vente"/>
-                            <field name="currency"/>
-                            <field name="is_validate"/>
-                            <field name="description"/>
+                        <group string="Prix">
+                            <field name="prix_de_vente"     readonly="is_validate"/>
+                            <field name="quantite_min"      readonly="is_validate"/>
+                            <field name="currency"          readonly="is_validate"/>
+                        </group>
+                    </group>
+                    <group>
+                        <group string="Dates">
+                            <field name="date_du"           readonly="is_validate"/>
+                            <field name="date_au"           readonly="is_validate"/>
+                            <field name="date_creation"     readonly="is_validate"/>
+                        </group>
+                        <group string="Info">
+                            <field name="description"       readonly="is_validate"/>
+                            <field name="is_validate"       readonly="1"/>
                         </group>
                     </group>
                 </sheet>
             </form>
+        </field>
+    </record>
+
+    <record id="view_app_prix_search" model="ir.ui.view">
+        <field name="name">app.prix.search</field>
+        <field name="model">app.prix</field>
+        <field name="arch" type="xml">
+            <search string="Search Prix">
+                <field name="reference_article"/>
+                <field name="code_barre"/>
+                <field name="groupe_de_prix"/>
+                <field name="sequence"/>
+                <filter string="Validated"     name="validated"     domain="[('is_validate','=',True)]"/>
+                <filter string="Not Validated" name="not_validated" domain="[('is_validate','=',False)]"/>
+                <group expand="0" string="Group By">
+                    <filter string="Groupe de Prix" name="group_prix"    context="{'group_by':'groupe_de_prix'}"/>
+                    <filter string="Date Du"        name="group_date_du" context="{'group_by':'date_du'}"/>
+                </group>
+            </search>
         </field>
     </record>
 
@@ -52,6 +81,7 @@
         <field name="res_model">app.prix</field>
         <field name="view_mode">tree,form</field>
         <field name="view_id" ref="view_app_prix_tree"/>
+        <field name="context">{'search_default_not_validated': 1}</field>
     </record>
 
 </odoo>

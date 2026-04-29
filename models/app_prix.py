@@ -7,7 +7,7 @@ class AppPrix(models.Model):
     _rec_name = 'reference_article'
 
     date_creation = fields.Date(
-        string='Date Créa...',
+        string='Date Création',
     )
     groupe_de_prix = fields.Char(
         string='Groupe de Prix',
@@ -25,14 +25,19 @@ class AppPrix(models.Model):
         string='Date Au',
     )
     prix_de_vente = fields.Float(
-        string='Prix de Ve...',
+        string='Prix de Vente',
         digits=(10, 2),
+    )
+    quantite_min = fields.Integer(
+        string='Quantité Minimale',
+        default=1,
+        help='Minimum quantity for this price rule',
     )
     currency = fields.Char(
         string='Currency',
     )
     is_validate = fields.Boolean(
-        string='IsVali...',
+        string='IsValidate',
     )
     description = fields.Char(
         string='Description',

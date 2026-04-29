@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="utf-8"?>
+<odoo>
+
+    <!-- Add x_studio fields to product.template form -->
+    <record id="view_product_template_form_inherit_appart" model="ir.ui.view">
+        <field name="name">product.template.form.inherit.appart</field>
+        <field name="model">product.template</field>
+        <field name="inherit_id" ref="product.product_template_only_form_view"/>
+        <field name="arch" type="xml">
+            <xpath expr="//sheet" position="inside">
+                <group string="App Article Info">
+                    <field name="x_studio_item_id"      string="Item ID"/>
+                    <field name="x_studio_marque"       string="Marque"/>
+                    <field name="x_studio_origine_pays" string="Origine"/>
+                    <field name="image_urls_display" string="Image URLs" widget="text" readonly="1"/>
+                </group>
+            </xpath>
+        </field>
+    </record>
+
+</odoo>

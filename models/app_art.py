@@ -239,24 +239,29 @@ class AppArticle(models.Model):
 class ProductTemplateAppArt(models.Model):
     _inherit = 'product.template'
 
-    x_studio_item_id = fields.Char(
-        string='Item ID',
-        copy=False,
-        index=True,
-    )
-    x_studio_marque = fields.Char(
-        string='Marque',
-    )
-    x_studio_hs_code = fields.Char(
-        string='HS Code',
-    )
-    x_studio_origine_pays = fields.Char(
-        string='Origine Pays',
-    )
-    x_studio_composition = fields.Char(
-        string='Composition',
+    x_studio_item_id      = fields.Char(string='Item ID', copy=False, index=True)
+    x_studio_marque       = fields.Char(string='Marque')
+    x_studio_hs_code      = fields.Char(string='HS Code')
+    x_studio_origine_pays = fields.Char(string='Origine Pays')
+    x_studio_composition  = fields.Char(string='Composition')
+
+    # Computed field that aggregates all variant image URLs for display
+    image_urls_display = fields.Text(
+        string='Image URLs',
+        compute='_compute_image_urls_display',
+        store=False,
     )
 
+    def _compute_image_urls_display(self):
+        for tmpl in self:
+            urls = []
+            for variant in tmpl.product_variant_ids:
+                if variant.x_studio_image1:
+                    for url in variant.x_studio_image1.split(';'):
+                        url = url.strip()
+                        if url and url not in urls:
+                            urls.append(url)
+            tmpl.image_urls_display = '\n'.join(urls) if urls else ''
 
 # ══════════════════════════════════════════════════════════════════════════════
 # product.product — fields used by prestashop_product.py

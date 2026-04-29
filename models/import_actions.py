@@ -597,6 +597,21 @@ class ImportPrix(models.TransientModel):
     _description = 'Import Prix'
     _inherit     = ['import.mixin']
 
+    def _get_next_sequence(self):
+        """Generate next LP sequence number e.g. LP0001, LP0002..."""
+        last = self.env['app.prix'].search(
+            [('sequence', 'like', 'LP')],
+            order='sequence desc',
+            limit=1
+        )
+        if not last or not last.sequence:
+            return 'LP0001'
+        try:
+            num = int(last.sequence[2:]) + 1
+            return f'LP{num:04d}'
+        except (ValueError, IndexError):
+            return 'LP0001'
+
     def action_import_prix(self):
         active_ids = self.env.context.get('active_ids', [])
         records    = self.env['app.prix'].browse(active_ids)
@@ -606,12 +621,14 @@ class ImportPrix(models.TransientModel):
 
         errors        = []
         success_count = 0
+        today         = fields.Date.today()
 
         for record in records:
             if record.is_validate:
                 continue
 
             try:
+                # ── Groupe de prix ────────────────────────────────────────────
                 if not record.groupe_de_prix:
                     errors.append(f"[{record.reference_article}] Groupe de prix manquant.")
                     continue
@@ -620,18 +637,26 @@ class ImportPrix(models.TransientModel):
                     [('name', 'ilike', record.groupe_de_prix)], limit=1
                 )
                 if not pricelist:
+                    pricelist = self.env['product.pricelist'].create({
+                        'name': record.groupe_de_prix,
+                    })
+                if not pricelist:
                     errors.append(
                         f"[{record.reference_article}] Groupe de prix introuvable : "
                         f"'{record.groupe_de_prix}'."
                     )
                     continue
 
+                # ── Code barre ────────────────────────────────────────────────
                 if not record.code_barre:
                     errors.append(f"[{record.reference_article}] Code-barres manquant.")
                     continue
 
                 product = self.env['product.product'].search(
-                    [('default_code', '=', record.code_barre)], limit=1
+                    ['|',
+                     ('default_code', '=', record.code_barre),
+                     ('barcode',      '=', record.code_barre)],
+                    limit=1
                 )
                 if not product:
                     errors.append(
@@ -640,6 +665,30 @@ class ImportPrix(models.TransientModel):
                     )
                     continue
 
+                # ── Date validations ──────────────────────────────────────────
+                if not record.date_du:
+                    errors.append(f"[{record.reference_article}] Date Du manquante.")
+                    continue
+
+                if not record.date_au:
+                    errors.append(f"[{record.reference_article}] Date Au manquante.")
+                    continue
+
+                if record.date_du < today:
+                    errors.append(
+                        f"[{record.reference_article}] Date Du ({record.date_du}) "
+                        f"est antérieure à aujourd'hui ({today})."
+                    )
+                    continue
+
+                if record.date_au <= record.date_du:
+                    errors.append(
+                        f"[{record.reference_article}] Date Au ({record.date_au}) "
+                        f"doit être supérieure à Date Du ({record.date_du})."
+                    )
+                    continue
+
+                # ── Expire overlapping pricelist item ─────────────────────────
                 existing_item = self.env['product.pricelist.item'].search([
                     ('pricelist_id', '=', pricelist.id),
                     ('product_id',   '=', product.id),
@@ -653,20 +702,25 @@ class ImportPrix(models.TransientModel):
                         ).date()
                     })
 
+                # ── Create pricelist item ─────────────────────────────────────
                 self.env['product.pricelist.item'].create({
                     'applied_on':    '0_product_variant',
                     'pricelist_id':  pricelist.id,
                     'product_id':    product.id,
                     'fixed_price':   record.prix_de_vente,
                     'compute_price': 'fixed',
-                    'min_quantity':  1,
+                    'min_quantity': record.quantite_min or 1,
                     'date_start':    record.date_du,
                     'date_end':      record.date_au,
                 })
 
+                # ── Generate sequence and validate ────────────────────────────
+                next_seq = self._get_next_sequence()
+
                 record.write({
                     'is_validate':   True,
-                    'date_creation': fields.Date.today(),
+                    'date_creation': today,
+                    'sequence':      next_seq,
                 })
                 success_count += 1
 
