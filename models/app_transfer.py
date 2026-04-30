@@ -2,11 +2,11 @@ from odoo import models, fields
 
 
 class AppTransfer(models.Model):
-    _name = 'app.transfer'
+    _name        = 'app.transfer'
     _description = 'App Transfer'
-    _rec_name = 'barcode'
+    _rec_name    = 'barcode'
 
-    derniere_importation = fields.Date(
+    derniere_importation = fields.Datetime(
         string='Dernière importation',
     )
     contact = fields.Char(

@@ -135,7 +135,7 @@ class AppArticle(models.Model):
     )
 
     # ── Dates ────────────────────────────────────────────────────────────────
-    date_creation = fields.Date(
+    date_creation = fields.Datetime(
         string='Creation Date',
         help='Record creation date (Date Création)',
     )

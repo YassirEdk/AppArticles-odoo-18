@@ -6,17 +6,18 @@
         <field name="model">app.facture</field>
         <field name="arch" type="xml">
             <tree string="App Facture" decoration-muted="is_validate">
+                <field name="sequence"        optional="show"/>
                 <field name="date_creation"/>
                 <field name="description"/>
                 <field name="barcode"/>
                 <field name="fournisseur_fact"/>
                 <field name="entrepot_dest"/>
                 <field name="num_dossier_import"/>
-                <field name="package"     optional="hide"/>
+                <field name="package"         optional="hide"/>
                 <field name="qty_prv"/>
                 <field name="prix_achat"/>
-                <field name="currency"    optional="hide"/>
-                <field name="date_prev"   optional="hide"/>
+                <field name="currency"        optional="hide"/>
+                <field name="date_prev"       optional="hide"/>
                 <field name="is_validate"/>
             </tree>
         </field>
@@ -52,7 +53,7 @@
                     </group>
                     <group>
                         <group string="Info">
-                            <field name="sequence"           readonly="is_validate"/>
+                            <field name="sequence"           readonly="1"/>
                             <field name="date_creation"      readonly="is_validate"/>
                             <field name="is_validate"        readonly="1"/>
                         </group>
@@ -67,6 +68,7 @@
         <field name="model">app.facture</field>
         <field name="arch" type="xml">
             <search string="Search Factures">
+                <field name="sequence"/>
                 <field name="description"/>
                 <field name="barcode"/>
                 <field name="fournisseur_fact"/>

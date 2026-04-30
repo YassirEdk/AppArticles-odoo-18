@@ -6,6 +6,7 @@
         <field name="model">app.article</field>
         <field name="arch" type="xml">
             <tree string="App Articles" decoration-muted="is_validate">
+                <field name="date_creation"           optional="show"/>
                 <field name="image_preview"           widget="html" optional="show"/>
                 <field name="sequence"                optional="show"/>
                 <field name="barcode"                 optional="show"/>
@@ -31,7 +32,6 @@
                 <field name="currency_code"           optional="hide"/>
                 <field name="tva"                     optional="hide"/>
                 <field name="purchunit"               optional="hide"/>
-                <field name="date_creation"           optional="hide"/>
                 <field name="dlc"                     optional="hide"/>
                 <field name="is_barcode"              optional="hide"/>
                 <field name="is_product"              optional="hide"/>

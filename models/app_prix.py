@@ -2,11 +2,11 @@ from odoo import models, fields
 
 
 class AppPrix(models.Model):
-    _name = 'app.prix'
+    _name        = 'app.prix'
     _description = 'App Prix'
-    _rec_name = 'reference_article'
+    _rec_name    = 'reference_article'
 
-    date_creation = fields.Date(
+    date_creation = fields.Datetime(
         string='Date Création',
     )
     groupe_de_prix = fields.Char(
@@ -44,4 +44,6 @@ class AppPrix(models.Model):
     )
     sequence = fields.Char(
         string='Séquence',
+        copy=False,
+        index=True,
     )

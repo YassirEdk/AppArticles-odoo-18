@@ -59,8 +59,55 @@ class ImportMixin(models.AbstractModel):
                 'message': "\n".join(summary_lines),
                 'type':    'warning' if errors else 'success',
                 'sticky':  bool(errors),
+                'next':    {'type': 'ir.actions.client', 'tag': 'reload'},
             }
         }
+
+    def _fix_warehouse_picking_types(self, warehouse):
+        """
+        Fix NULL locations on picking types after warehouse creation.
+        Odoo sometimes leaves locations NULL when creating warehouses
+        programmatically. This fills them using the warehouse's own
+        stock location and the system supplier/customer locations.
+        Only fills NULLs — preserves existing non-NULL locations.
+        """
+        # Get warehouse stock location — use lot_stock_id first, fallback to search
+        stock_location = warehouse.lot_stock_id
+        if not stock_location:
+            stock_location = self.env['stock.location'].search([
+                ('complete_name', '=', f"{warehouse.code}/Stock"),
+                ('usage',         '=', 'internal'),
+            ], limit=1)
+        if not stock_location:
+            return  # Cannot fix without stock location
+
+        supplier_location = self.env['stock.location'].search([
+            ('usage', '=', 'supplier'),
+        ], limit=1)
+
+        customer_location = self.env['stock.location'].search([
+            ('usage', '=', 'customer'),
+        ], limit=1)
+
+        for pt in warehouse.picking_type_ids:
+            vals = {}
+            if pt.code == 'incoming':
+                if not pt.default_location_src_id and supplier_location:
+                    vals['default_location_src_id'] = supplier_location.id
+                if not pt.default_location_dest_id and stock_location:
+                    vals['default_location_dest_id'] = stock_location.id
+            elif pt.code == 'outgoing':
+                if not pt.default_location_src_id and stock_location:
+                    vals['default_location_src_id'] = stock_location.id
+                if not pt.default_location_dest_id and customer_location:
+                    vals['default_location_dest_id'] = customer_location.id
+            elif pt.code == 'internal':
+                if not pt.default_location_src_id and stock_location:
+                    vals['default_location_src_id'] = stock_location.id
+                if not pt.default_location_dest_id and stock_location:
+                    vals['default_location_dest_id'] = stock_location.id
+            if vals:
+                pt.write(vals)
 
 
 # ══════════════════════════════════════════════════════════════════════════════
@@ -78,21 +125,20 @@ class ImportArticleDuplicateWizard(models.TransientModel):
     duplicate_ids = fields.Text(
         string='Duplicate Record IDs',
         readonly=True,
-        help='Comma-separated list of app.article IDs that are duplicates',
     )
     action_ids = fields.Text(
         string='Action Record IDs',
         readonly=True,
-        help='Comma-separated list of app.article IDs to process after confirmation',
     )
 
     def action_confirm_import(self):
         """User confirmed — import ALL records including duplicates"""
         active_ids = [int(i) for i in self.action_ids.split(',') if i.strip()]
-        return self.env['import.article'].with_context(
+        self.env['import.article'].with_context(
             active_ids=active_ids,
             skip_duplicate_check=True,
         ).action_import_article()
+        return {'type': 'ir.actions.act_window_close'}
 
     def action_cancel_import(self):
         """User cancelled — skip duplicates, import only non-duplicate records"""
@@ -102,21 +148,12 @@ class ImportArticleDuplicateWizard(models.TransientModel):
         non_duplicate_ids = [i for i in active_ids if i not in duplicate_ids]
 
         if non_duplicate_ids:
-            return self.env['import.article'].with_context(
+            self.env['import.article'].with_context(
                 active_ids=non_duplicate_ids,
                 skip_duplicate_check=True,
             ).action_import_article()
 
-        return {
-            'type': 'ir.actions.client',
-            'tag':  'display_notification',
-            'params': {
-                'title':   'Import annulé',
-                'message': 'Les doublons ont été ignorés. Aucun autre enregistrement à importer.',
-                'type':    'warning',
-                'sticky':  False,
-            }
-        }
+        return {'type': 'ir.actions.act_window_close'}
 
 
 # ══════════════════════════════════════════════════════════════════════════════
@@ -129,7 +166,6 @@ class ImportArticle(models.TransientModel):
     _inherit     = ['import.mixin']
 
     def _get_next_article_sequence(self):
-        """Generate next P sequence number e.g. P0001, P0002..."""
         last = self.env['app.article'].search(
             [('sequence', 'like', 'P%')],
             order='sequence desc',
@@ -203,7 +239,7 @@ class ImportArticle(models.TransientModel):
                     f"avec le même code-barres, nom, couleur et taille :\n\n"
                     + "\n".join(duplicate_info)
                     + "\n\n✅ Confirmer = importer quand même (mise à jour)\n"
-                    + "❌ Annuler = ignorer les doublons, importer le reste"
+                    + "❌ Ignorer = ignorer les doublons, importer le reste"
                 )
                 wizard = self.env['import.article.duplicate.wizard'].create({
                     'duplicate_info': info_text,
@@ -307,7 +343,7 @@ class ImportArticle(models.TransientModel):
                                 record.write({
                                     'is_product':    True,
                                     'is_barcode':    True,
-                                    'date_creation': fields.Date.today(),
+                                    'date_creation': fields.Datetime.now(),
                                     'is_validate':   True,
                                 })
                                 success_count += 1
@@ -494,7 +530,7 @@ class ImportArticle(models.TransientModel):
                     record.write({
                         'is_product':    True,
                         'is_barcode':    True,
-                        'date_creation': fields.Date.today(),
+                        'date_creation': fields.Datetime.now(),
                         'is_validate':   True,
                         'sequence':      self._get_next_article_sequence(),
                     })
@@ -517,7 +553,6 @@ class ImportCategorie(models.TransientModel):
     _inherit     = ['import.mixin']
 
     def _get_next_categorie_sequence(self):
-        """Generate next C sequence number e.g. C0001, C0002..."""
         last = self.env['app.categorie'].search(
             [('sequence', 'like', 'C%')],
             order='sequence desc',
@@ -637,11 +672,27 @@ class ImportCategorie(models.TransientModel):
 # ══════════════════════════════════════════════════════════════════════════════
 # Import Facture
 # ══════════════════════════════════════════════════════════════════════════════
-
 class ImportFacture(models.TransientModel):
     _name        = 'import.facture'
     _description = 'Import Facture'
     _inherit     = ['import.mixin']
+
+    def _get_next_facture_sequence(self):
+        last = self.env['app.facture'].search(
+            [('sequence', 'like', 'F%')],
+            order='sequence desc',
+            limit=1
+        )
+        if not last or not last.sequence:
+            return 'F0001'
+        try:
+            numeric_part = ''.join(filter(str.isdigit, last.sequence))
+            if not numeric_part:
+                return 'F0001'
+            num = int(numeric_part) + 1
+            return f'F{num:04d}'
+        except (ValueError, IndexError):
+            return 'F0001'
 
     def action_import_facture(self):
         active_ids = self.env.context.get('active_ids', [])
@@ -660,54 +711,36 @@ class ImportFacture(models.TransientModel):
             try:
                 with self.env.cr.savepoint():
 
-                    if not record.fournisseur_fact:
-                        errors.append(f"[{record.description}] Fournisseur manquant.")
-                        continue
-
-                    partner = self.env['res.partner'].search(
-                        [('name', '=', record.fournisseur_fact)], limit=1
-                    )
-                    if not partner:
-                        partner = self.env['res.partner'].create({
-                            'name':          record.fournisseur_fact,
-                            'supplier_rank': 1,
-                        })
-
+                    # ── Check warehouse exists ────────────────────────────────
                     if not record.entrepot_dest:
                         errors.append(f"[{record.description}] Entrepôt destination manquant.")
                         continue
 
-                    warehouse = self.env['stock.warehouse'].search(
-                        [('code', 'ilike', record.entrepot_dest.strip())], limit=1
-                    )
+                    warehouse = self.env['stock.warehouse'].search([
+                        ('code', '=', record.entrepot_dest.strip().upper()),
+                    ], limit=1)
                     if not warehouse:
-                        warehouse = self.env['stock.warehouse'].create({
-                            'name': record.entrepot_dest.strip(),
-                            'code': record.entrepot_dest.strip()[:5].upper(),
-                        })
-
-                    picking_type = self.env['stock.picking.type'].search(
-                        [('warehouse_id', '=', warehouse.id),
-                         ('code',         '=', 'incoming')],
-                        limit=1
-                    )
-                    if not picking_type:
+                        warehouse = self.env['stock.warehouse'].search([
+                            ('name', 'ilike', record.entrepot_dest.strip()),
+                        ], limit=1)
+                    if not warehouse:
                         errors.append(
-                            f"[{record.description}] Aucun type d'opération trouvé "
-                            f"pour l'entrepôt '{warehouse.name}'."
+                            f"[{record.description}] Entrepôt introuvable : "
+                            f"'{record.entrepot_dest}' — "
+                            f"vérifiez que l'entrepôt existe dans Odoo."
                         )
                         continue
 
+                    # ── Check barcode exists ──────────────────────────────────
                     if not record.barcode:
                         errors.append(f"[{record.description}] Code-barres manquant.")
                         continue
 
-                    product = self.env['product.product'].search(
-                        ['|',
-                         ('default_code', '=', record.barcode.strip()),
-                         ('barcode',      '=', record.barcode.strip())],
-                        limit=1
-                    )
+                    product = self.env['product.product'].search([
+                        '|',
+                        ('default_code', '=', record.barcode.strip()),
+                        ('barcode',      '=', record.barcode.strip()),
+                    ], limit=1)
                     if not product:
                         errors.append(
                             f"[{record.description}] Code-barres '{record.barcode}' "
@@ -715,35 +748,53 @@ class ImportFacture(models.TransientModel):
                         )
                         continue
 
-                    currency = False
-                    if record.currency:
-                        currency = self.env['res.currency'].search(
-                            [('name',   '=',  record.currency.strip().upper()),
-                             ('active', 'in', [True, False])],
-                            limit=1
+                    # ── Find incoming picking type ────────────────────────────
+                    picking_type = self.env['stock.picking.type'].search([
+                        ('warehouse_id', '=', warehouse.id),
+                        ('code',         '=', 'incoming'),
+                    ], limit=1)
+                    if not picking_type:
+                        errors.append(
+                            f"[{record.description}] Aucun type de réception trouvé "
+                            f"pour l'entrepôt '{warehouse.name}'."
                         )
-                    if not currency:
-                        currency = self.env.company.currency_id
-                    if not currency:
-                        currency = self.env['res.currency'].search(
-                            [('name', '=', 'EUR')], limit=1
-                        )
-                    if not currency:
-                        errors.append(f"[{record.description}] Devise introuvable.")
                         continue
 
+                    # ── Find or create partner ────────────────────────────────
+                    partner = False
+                    if record.fournisseur_fact:
+                        partner = self.env['res.partner'].search(
+                            [('name', '=', record.fournisseur_fact)], limit=1
+                        )
+                        if not partner:
+                            partner = self.env['res.partner'].create({
+                                'name':          record.fournisseur_fact,
+                                'supplier_rank': 1,
+                            })
+
+                    # ── Currency ──────────────────────────────────────────────
+                    currency = False
+                    if record.currency:
+                        currency = self.env['res.currency'].search([
+                            ('name',   '=',  record.currency.strip().upper()),
+                            ('active', 'in', [True, False]),
+                        ], limit=1)
+                    if not currency:
+                        currency = self.env.company.currency_id
+
+                    # ── Find or create RFQ ────────────────────────────────────
                     rfq = self.env['purchase.order'].search([
-                        ('partner_id', '=', partner.id),
+                        ('partner_id', '=', partner.id if partner else False),
                         ('origin',     '=', record.num_dossier_import),
                         ('state',      '=', 'draft'),
                     ], limit=1)
 
                     if not rfq:
                         rfq = self.env['purchase.order'].create({
-                            'partner_id':      partner.id,
+                            'partner_id':      partner.id if partner else False,
                             'picking_type_id': picking_type.id,
                             'origin':          record.num_dossier_import,
-                            'currency_id':     currency.id,
+                            'currency_id':     currency.id if currency else False,
                             'date_planned':    record.date_prev or fields.Date.today(),
                         })
 
@@ -763,7 +814,8 @@ class ImportFacture(models.TransientModel):
 
                     record.write({
                         'is_validate':   True,
-                        'date_creation': fields.Date.today(),
+                        'date_creation': fields.Datetime.now(),
+                        'sequence':      self._get_next_facture_sequence(),
                     })
                     success_count += 1
 
@@ -787,7 +839,6 @@ class ImportPrix(models.TransientModel):
     _inherit     = ['import.mixin']
 
     def _get_next_sequence(self):
-        """Generate next LP sequence number e.g. LP0001, LP0002..."""
         last = self.env['app.prix'].search(
             [('sequence', 'like', 'LP%')],
             order='sequence desc',
@@ -899,7 +950,7 @@ class ImportPrix(models.TransientModel):
 
                 record.write({
                     'is_validate':   True,
-                    'date_creation': today,
+                    'date_creation': fields.Datetime.now(),
                     'sequence':      self._get_next_sequence(),
                 })
                 success_count += 1
@@ -936,13 +987,10 @@ class ImportTransfer(models.TransientModel):
         def find_location(path):
             if not path:
                 return False
-            path = path.strip()
-            location = self.env['stock.location'].search(
-                [('complete_name', '=',  path),
-                 ('usage', 'in', ['internal', 'view'])],
-                limit=1
-            )
-            return location or False
+            return self.env['stock.location'].search([
+                ('complete_name', '=', path.strip()),
+                ('usage', 'in',  ['internal', 'view']),
+            ], order='id asc', limit=1) or False
 
         for record in records:
             if record.is_validate:
@@ -951,6 +999,7 @@ class ImportTransfer(models.TransientModel):
             try:
                 with self.env.cr.savepoint():
 
+                    # ── Check source location exists ──────────────────────────
                     if not record.emplacement_origine:
                         errors.append(f"[{record.barcode}] Emplacement d'origine manquant.")
                         continue
@@ -959,24 +1008,65 @@ class ImportTransfer(models.TransientModel):
                     if not location_src:
                         errors.append(
                             f"[{record.barcode}] Emplacement d'origine introuvable : "
-                            f"'{record.emplacement_origine}' — "
-                            f"veuillez saisir le chemin complet ex: 'WH-ES/Stock/A-01-L1-B01'"
+                            f"'{record.emplacement_origine}'"
                         )
                         continue
 
+                    # ── Check destination location exists ─────────────────────
                     if not record.emplacement_destination:
-                        errors.append(f"[{record.barcode}] Emplacement de destination manquant.")
+                        errors.append(f"[{record.barcode}] Emplacement destination manquant.")
                         continue
 
                     location_dest = find_location(record.emplacement_destination)
                     if not location_dest:
                         errors.append(
-                            f"[{record.barcode}] Emplacement de destination introuvable : "
-                            f"'{record.emplacement_destination}' — "
-                            f"veuillez saisir le chemin complet ex: 'WH-ES/Stock/A-01-L1-B01'"
+                            f"[{record.barcode}] Emplacement destination introuvable : "
+                            f"'{record.emplacement_destination}'"
                         )
                         continue
 
+                    # ── Check barcode exists ──────────────────────────────────
+                    if not record.barcode:
+                        errors.append(f"[{record.description}] Code-barres manquant.")
+                        continue
+
+                    product = self.env['product.product'].search([
+                        '|',
+                        ('default_code', '=', record.barcode.strip()),
+                        ('barcode',      '=', record.barcode.strip()),
+                    ], limit=1)
+                    if not product:
+                        errors.append(
+                            f"[{record.barcode}] Code-barres '{record.barcode}' "
+                            f"introuvable dans Odoo."
+                        )
+                        continue
+
+                    # ── Check product has stock in source location ─────────────
+                    location_ids = self.env['stock.location'].search([
+                        ('id',    'child_of', location_src.id),
+                        ('usage', '=',        'internal'),
+                    ]).ids
+
+                    quants        = self.env['stock.quant'].search([
+                        ('product_id',  '=',  product.id),
+                        ('location_id', 'in', location_ids),
+                    ])
+                    available_qty = sum(quants.mapped('quantity'))
+                    reserved_qty  = sum(quants.mapped('reserved_quantity'))
+                    free_qty      = available_qty - reserved_qty
+
+                    if record.demande > free_qty:
+                        errors.append(
+                            f"[{record.barcode}] Stock insuffisant à "
+                            f"'{location_src.complete_name}' : "
+                            f"demande={record.demande}, "
+                            f"disponible={free_qty} "
+                            f"(total={available_qty}, réservé={reserved_qty})"
+                        )
+                        continue
+
+                    # ── Find picking type ─────────────────────────────────────
                     wh_code      = record.emplacement_origine.split('/')[0].strip()
                     warehouse    = self.env['stock.warehouse'].search(
                         [('code', '=', wh_code)], limit=1
@@ -995,41 +1085,7 @@ class ImportTransfer(models.TransientModel):
                         errors.append(f"[{record.barcode}] Aucun type d'opération interne trouvé.")
                         continue
 
-                    if not record.barcode:
-                        errors.append(f"[{record.description}] Code-barres manquant.")
-                        continue
-
-                    product = self.env['product.product'].search(
-                        ['|',
-                         ('default_code', '=', record.barcode.strip()),
-                         ('barcode',      '=', record.barcode.strip())],
-                        limit=1
-                    )
-                    if not product:
-                        errors.append(
-                            f"[{record.barcode}] Code-barres '{record.barcode}' "
-                            f"introuvable dans Odoo."
-                        )
-                        continue
-
-                    quant         = self.env['stock.quant'].search([
-                        ('product_id',  '=', product.id),
-                        ('location_id', '=', location_src.id),
-                    ], limit=1)
-                    available_qty = quant.quantity          if quant else 0.0
-                    reserved_qty  = quant.reserved_quantity if quant else 0.0
-                    free_qty      = available_qty - reserved_qty
-
-                    if record.demande > free_qty:
-                        errors.append(
-                            f"[{record.barcode}] Stock insuffisant à "
-                            f"'{location_src.complete_name}' : "
-                            f"demande={record.demande}, "
-                            f"disponible={free_qty} "
-                            f"(total={available_qty}, réservé={reserved_qty})"
-                        )
-                        continue
-
+                    # ── Create picking and validate ───────────────────────────
                     partner = False
                     if record.contact:
                         partner = self.env['res.partner'].search(
@@ -1051,7 +1107,7 @@ class ImportTransfer(models.TransientModel):
                             'location_dest_id': location_dest.id,
                             'partner_id':       partner.id if partner else False,
                             'origin':           record.picking or False,
-                            'scheduled_date':   record.derniere_importation or fields.Date.today(),
+                            'scheduled_date':   record.derniere_importation or fields.Datetime.now(),
                         })
 
                     self.env['stock.move'].create({
@@ -1081,7 +1137,7 @@ class ImportTransfer(models.TransientModel):
 
                     record.write({
                         'is_validate':          True,
-                        'derniere_importation': fields.Date.today(),
+                        'derniere_importation': fields.Datetime.now(),
                     })
                     success_count += 1
 

@@ -12,6 +12,14 @@ class AppFacture(models.Model):
         help='Product barcode (Barcode)',
     )
 
+    # ── Sequence ──────────────────────────────────────────────────────────────
+    sequence = fields.Char(
+        string='Sequence',
+        help='Auto-generated sequence e.g. F0001',
+        copy=False,
+        index=True,
+    )
+
     # ── Product ──────────────────────────────────────────────────────────────
     description = fields.Char(
         string='Description',
@@ -44,9 +52,8 @@ class AppFacture(models.Model):
         digits=(10, 2),
         help="Purchase price (Prix d'achat ( PA))",
     )
-    qty_prv = fields.Float(
+    qty_prv = fields.Integer(
         string='Qty Forecast',
-        digits=(10, 3),
         help='Forecasted quantity (Qty Prv)',
     )
     currency = fields.Char(
@@ -59,25 +66,21 @@ class AppFacture(models.Model):
         string='Forecast Date',
         help='Expected / forecast date (Date Prev)',
     )
-    date_creation = fields.Date(
+    date_creation = fields.Datetime(
         string='Creation Date',
         help='Record creation date (Date Création)',
     )
 
-    # ── Misc ─────────────────────────────────────────────────────────────────
-    sequence = fields.Integer(
-        string='Sequence',
-        help='Display order (Séquence)',
-    )
+    # ── Flags ────────────────────────────────────────────────────────────────
     is_validate = fields.Boolean(
         string='Is Validated',
         help='Validation flag (IsValidate)',
     )
 
-    # ── ORM override — always stamp date_creation on creation ─────────────────
+    # ── ORM override ─────────────────────────────────────────────────────────
     @api.model_create_multi
     def create(self, vals_list):
         for vals in vals_list:
             if not vals.get('date_creation'):
-                vals['date_creation'] = fields.Date.today()
+                vals['date_creation'] = fields.Datetime.now()
         return super().create(vals_list)
