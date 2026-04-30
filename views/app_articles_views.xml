@@ -7,6 +7,7 @@
         <field name="arch" type="xml">
             <tree string="App Articles" decoration-muted="is_validate">
                 <field name="image_preview"           widget="html" optional="show"/>
+                <field name="sequence"                optional="show"/>
                 <field name="barcode"                 optional="show"/>
                 <field name="article_id"              optional="hide"/>
                 <field name="x_studio_item_id"        optional="show"/>
@@ -15,7 +16,6 @@
                 <field name="categorie_nom_complet"   optional="show"/>
                 <field name="style"                   optional="hide"/>
                 <field name="libelle_style"           optional="show"/>
-                <field name="sequence"                optional="hide"/>
                 <field name="couleur"                 optional="show"/>
                 <field name="libelle_couleur"         optional="hide"/>
                 <field name="taille"                  optional="show"/>
@@ -52,6 +52,7 @@
                     </div>
                     <group>
                         <group string="Identifiers">
+                            <field name="sequence"              readonly="1"/>
                             <field name="barcode"               readonly="is_validate"/>
                             <field name="article_id"            readonly="is_validate"/>
                             <field name="x_studio_item_id"      readonly="is_validate"/>
@@ -63,7 +64,6 @@
                             <field name="categorie_nom_complet" readonly="is_validate"/>
                             <field name="style"                 readonly="is_validate"/>
                             <field name="libelle_style"         readonly="is_validate"/>
-                            <field name="sequence"              readonly="is_validate"/>
                         </group>
                     </group>
                     <group>
@@ -114,6 +114,7 @@
             <search string="Search Articles">
                 <field name="nom"/>
                 <field name="barcode"/>
+                <field name="sequence"/>
                 <field name="x_studio_item_id"/>
                 <field name="x_studio_marque"/>
                 <field name="categorie_nom_complet"/>

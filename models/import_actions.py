@@ -7,7 +7,7 @@ import requests
 
 
 # ══════════════════════════════════════════════════════════════════════════════
-# Shared mixin — must be defined FIRST so other classes can inherit from it
+# Shared mixin
 # ══════════════════════════════════════════════════════════════════════════════
 
 class ImportMixin(models.AbstractModel):
@@ -64,6 +64,62 @@ class ImportMixin(models.AbstractModel):
 
 
 # ══════════════════════════════════════════════════════════════════════════════
+# Duplicate confirmation wizard
+# ══════════════════════════════════════════════════════════════════════════════
+
+class ImportArticleDuplicateWizard(models.TransientModel):
+    _name        = 'import.article.duplicate.wizard'
+    _description = 'Duplicate Article Confirmation'
+
+    duplicate_info = fields.Text(
+        string='Duplicates Found',
+        readonly=True,
+    )
+    duplicate_ids = fields.Text(
+        string='Duplicate Record IDs',
+        readonly=True,
+        help='Comma-separated list of app.article IDs that are duplicates',
+    )
+    action_ids = fields.Text(
+        string='Action Record IDs',
+        readonly=True,
+        help='Comma-separated list of app.article IDs to process after confirmation',
+    )
+
+    def action_confirm_import(self):
+        """User confirmed — import ALL records including duplicates"""
+        active_ids = [int(i) for i in self.action_ids.split(',') if i.strip()]
+        return self.env['import.article'].with_context(
+            active_ids=active_ids,
+            skip_duplicate_check=True,
+        ).action_import_article()
+
+    def action_cancel_import(self):
+        """User cancelled — skip duplicates, import only non-duplicate records"""
+        active_ids    = [int(i) for i in self.action_ids.split(',') if i.strip()]
+        duplicate_ids = [int(i) for i in self.duplicate_ids.split(',') if i.strip()]
+
+        non_duplicate_ids = [i for i in active_ids if i not in duplicate_ids]
+
+        if non_duplicate_ids:
+            return self.env['import.article'].with_context(
+                active_ids=non_duplicate_ids,
+                skip_duplicate_check=True,
+            ).action_import_article()
+
+        return {
+            'type': 'ir.actions.client',
+            'tag':  'display_notification',
+            'params': {
+                'title':   'Import annulé',
+                'message': 'Les doublons ont été ignorés. Aucun autre enregistrement à importer.',
+                'type':    'warning',
+                'sticky':  False,
+            }
+        }
+
+
+# ══════════════════════════════════════════════════════════════════════════════
 # Import Article
 # ══════════════════════════════════════════════════════════════════════════════
 
@@ -72,13 +128,98 @@ class ImportArticle(models.TransientModel):
     _description = 'Import Article'
     _inherit     = ['import.mixin']
 
+    def _get_next_article_sequence(self):
+        """Generate next P sequence number e.g. P0001, P0002..."""
+        last = self.env['app.article'].search(
+            [('sequence', 'like', 'P%')],
+            order='sequence desc',
+            limit=1
+        )
+        if not last or not last.sequence:
+            return 'P0001'
+        try:
+            numeric_part = ''.join(filter(str.isdigit, last.sequence))
+            if not numeric_part:
+                return 'P0001'
+            num = int(numeric_part) + 1
+            return f'P{num:04d}'
+        except (ValueError, IndexError):
+            return 'P0001'
+
     def action_import_article(self):
-        active_ids = self.env.context.get('active_ids', [])
-        records    = self.env['app.article'].browse(active_ids)
+        active_ids     = self.env.context.get('active_ids', [])
+        skip_dup_check = self.env.context.get('skip_duplicate_check', False)
+        records        = self.env['app.article'].browse(active_ids)
 
         if not records:
             raise UserError("No records selected.")
 
+        # ── Duplicate detection ───────────────────────────────────────────────
+        if not skip_dup_check:
+            duplicates     = []
+            duplicate_info = []
+
+            for record in records:
+                if record.is_validate:
+                    continue
+                if not record.barcode:
+                    continue
+
+                existing = self.env['product.product'].search([
+                    ('default_code', '=', record.barcode.strip()),
+                ], limit=1)
+
+                if not existing:
+                    continue
+
+                same_template = existing.product_tmpl_id
+                if same_template.name != record.nom:
+                    continue
+
+                ptav       = existing.product_template_attribute_value_ids
+                color_vals = ptav.filtered(
+                    lambda p: p.attribute_id.name == 'Color'
+                ).mapped('product_attribute_value_id.name')
+                size_vals  = ptav.filtered(
+                    lambda p: p.attribute_id.name == 'Size'
+                ).mapped('product_attribute_value_id.name')
+
+                color_match = not record.couleur or \
+                              str(record.couleur).strip() in color_vals
+                size_match  = not record.taille  or \
+                              str(record.taille).strip() in size_vals
+
+                if color_match and size_match:
+                    duplicates.append(record.id)
+                    duplicate_info.append(
+                        f"• [{record.barcode}] {record.nom} "
+                        f"| couleur={record.couleur or '-'} "
+                        f"| taille={record.taille or '-'}"
+                    )
+
+            if duplicates:
+                info_text = (
+                    f"⚠️ {len(duplicates)} produit(s) existent déjà dans Odoo "
+                    f"avec le même code-barres, nom, couleur et taille :\n\n"
+                    + "\n".join(duplicate_info)
+                    + "\n\n✅ Confirmer = importer quand même (mise à jour)\n"
+                    + "❌ Annuler = ignorer les doublons, importer le reste"
+                )
+                wizard = self.env['import.article.duplicate.wizard'].create({
+                    'duplicate_info': info_text,
+                    'duplicate_ids':  ','.join(str(i) for i in duplicates),
+                    'action_ids':     ','.join(str(i) for i in active_ids),
+                })
+                return {
+                    'type':      'ir.actions.act_window',
+                    'res_model': 'import.article.duplicate.wizard',
+                    'res_id':    wizard.id,
+                    'view_mode': 'form',
+                    'target':    'new',
+                    'name':      '⚠️ Doublons détectés',
+                }
+
+        # ── Normal import flow ────────────────────────────────────────────────
         errors        = []
         success_count = 0
 
@@ -97,17 +238,12 @@ class ImportArticle(models.TransientModel):
                         if not segments:
                             return False
 
-                        # Strategy 1: exact complete_name match
-                        # e.g. 'Women / Sports / Casual shoes' matches exactly
                         category = self.env['product.category'].search(
                             [('complete_name', '=', path.strip())], limit=1
                         )
                         if category:
                             return category
 
-                        # Strategy 2: complete_name ends with our path
-                        # e.g. 'Brand / Women / Sports / Casual shoes'
-                        # ends with 'Women / Sports / Casual shoes'
                         all_cats = self.env['product.category'].search(
                             [('name', '=', segments[-1])]
                         )
@@ -116,7 +252,6 @@ class ImportArticle(models.TransientModel):
                             if cn.endswith(' / ' + path.strip()):
                                 return cat
 
-                        # Strategy 3: walk from first segment found anywhere
                         firsts = self.env['product.category'].search(
                             [('name', '=', segments[0])]
                         )
@@ -156,6 +291,33 @@ class ImportArticle(models.TransientModel):
                                 f"[{record.nom}] Taxe introuvable : {record.tva}%"
                             )
                             continue
+
+                    # ── Barcode duplicate check ───────────────────────────────
+                    if record.barcode:
+                        existing_barcode = self.env['product.product'].search([
+                            ('default_code', '=', record.barcode.strip()),
+                        ], limit=1)
+                        if existing_barcode:
+                            same_template = self.env['product.template'].search([
+                                ('name',     '=', record.nom),
+                                ('categ_id', '=', category.id),
+                            ], limit=1)
+                            if same_template and \
+                               existing_barcode.product_tmpl_id.id == same_template.id:
+                                record.write({
+                                    'is_product':    True,
+                                    'is_barcode':    True,
+                                    'date_creation': fields.Date.today(),
+                                    'is_validate':   True,
+                                })
+                                success_count += 1
+                                continue
+                            else:
+                                errors.append(
+                                    f"[{record.nom}] Code-barres '{record.barcode}' "
+                                    f"déjà utilisé par '{existing_barcode.display_name}'."
+                                )
+                                continue
 
                     # ── Attribute helpers ─────────────────────────────────────
                     def get_or_create_attribute(name):
@@ -270,7 +432,7 @@ class ImportArticle(models.TransientModel):
                                     'value_ids':       [(4, size_value.id)],
                                 })
 
-                    # ── Find the auto-created variant matching color + size ────
+                    # ── Find variant ──────────────────────────────────────────
                     variant      = False
                     target_color = str(record.couleur).strip() if record.couleur else None
                     target_size  = str(record.taille).strip()  if record.taille  else None
@@ -291,22 +453,33 @@ class ImportArticle(models.TransientModel):
                             if match_col and match_siz:
                                 variant = v
                                 break
+
+                        if not variant:
+                            errors.append(
+                                f"[{record.nom}] Variante introuvable pour "
+                                f"couleur='{target_color}' taille='{target_size}'."
+                            )
+                            continue
                     else:
                         variant = existing_template.product_variant_id
+                        if not variant:
+                            errors.append(f"[{record.nom}] Aucune variante trouvée.")
+                            continue
 
-                    if variant:
-                        variant_vals = {
-                            'default_code':   record.barcode,
-                            'barcode':        record.barcode,
-                            'standard_price': record.prix_achat or 0,
-                            'weight':         record.poids_net  or 0,
-                        }
-                        if record.x_studio_image1:
-                            urls = self._parse_image_urls(record.x_studio_image1)
-                            if urls:
-                                variant_vals['x_studio_image1'] = ';'.join(urls)
-                        variant.write(variant_vals)
+                    # ── Update variant ────────────────────────────────────────
+                    variant_vals = {
+                        'default_code':   record.barcode,
+                        'barcode':        record.barcode,
+                        'standard_price': record.prix_achat or 0,
+                        'weight':         record.poids_net  or 0,
+                    }
+                    if record.x_studio_image1:
+                        urls = self._parse_image_urls(record.x_studio_image1)
+                        if urls:
+                            variant_vals['x_studio_image1'] = ';'.join(urls)
+                    variant.write(variant_vals)
 
+                    # ── Images on template (simple products only) ─────────────
                     if not has_variants and record.x_studio_image1:
                         urls = self._parse_image_urls(record.x_studio_image1)
                         if urls:
@@ -323,6 +496,7 @@ class ImportArticle(models.TransientModel):
                         'is_barcode':    True,
                         'date_creation': fields.Date.today(),
                         'is_validate':   True,
+                        'sequence':      self._get_next_article_sequence(),
                     })
                     success_count += 1
 
@@ -341,6 +515,24 @@ class ImportCategorie(models.TransientModel):
     _name        = 'import.categorie'
     _description = 'Import Categorie'
     _inherit     = ['import.mixin']
+
+    def _get_next_categorie_sequence(self):
+        """Generate next C sequence number e.g. C0001, C0002..."""
+        last = self.env['app.categorie'].search(
+            [('sequence', 'like', 'C%')],
+            order='sequence desc',
+            limit=1
+        )
+        if not last or not last.sequence:
+            return 'C0001'
+        try:
+            numeric_part = ''.join(filter(str.isdigit, last.sequence))
+            if not numeric_part:
+                return 'C0001'
+            num = int(numeric_part) + 1
+            return f'C{num:04d}'
+        except (ValueError, IndexError):
+            return 'C0001'
 
     def action_import_categorie(self):
         active_ids = self.env.context.get('active_ids', [])
@@ -392,10 +584,6 @@ class ImportCategorie(models.TransientModel):
                 continue
 
             try:
-                # ── Build category hierarchy WITHOUT marque ────────────────────
-                # app.article.categorie_nom_complet paths do NOT include marque
-                # e.g. 'Women / Sports / Casual shoes' not 'Brand / Women / ...'
-                # So we skip marque and start from gender
                 category_list = [
                     record.gender,
                     record.type,
@@ -433,6 +621,7 @@ class ImportCategorie(models.TransientModel):
                 record.write({
                     'is_validate':   True,
                     'date_creation': fields.Datetime.now(),
+                    'sequence':      self._get_next_categorie_sequence(),
                 })
                 success_count += 1
 
@@ -600,14 +789,17 @@ class ImportPrix(models.TransientModel):
     def _get_next_sequence(self):
         """Generate next LP sequence number e.g. LP0001, LP0002..."""
         last = self.env['app.prix'].search(
-            [('sequence', 'like', 'LP')],
+            [('sequence', 'like', 'LP%')],
             order='sequence desc',
             limit=1
         )
         if not last or not last.sequence:
             return 'LP0001'
         try:
-            num = int(last.sequence[2:]) + 1
+            numeric_part = ''.join(filter(str.isdigit, last.sequence))
+            if not numeric_part:
+                return 'LP0001'
+            num = int(numeric_part) + 1
             return f'LP{num:04d}'
         except (ValueError, IndexError):
             return 'LP0001'
@@ -628,7 +820,6 @@ class ImportPrix(models.TransientModel):
                 continue
 
             try:
-                # ── Groupe de prix ────────────────────────────────────────────
                 if not record.groupe_de_prix:
                     errors.append(f"[{record.reference_article}] Groupe de prix manquant.")
                     continue
@@ -637,17 +828,12 @@ class ImportPrix(models.TransientModel):
                     [('name', 'ilike', record.groupe_de_prix)], limit=1
                 )
                 if not pricelist:
-                    pricelist = self.env['product.pricelist'].create({
-                        'name': record.groupe_de_prix,
-                    })
-                if not pricelist:
                     errors.append(
                         f"[{record.reference_article}] Groupe de prix introuvable : "
                         f"'{record.groupe_de_prix}'."
                     )
                     continue
 
-                # ── Code barre ────────────────────────────────────────────────
                 if not record.code_barre:
                     errors.append(f"[{record.reference_article}] Code-barres manquant.")
                     continue
@@ -665,7 +851,6 @@ class ImportPrix(models.TransientModel):
                     )
                     continue
 
-                # ── Date validations ──────────────────────────────────────────
                 if not record.date_du:
                     errors.append(f"[{record.reference_article}] Date Du manquante.")
                     continue
@@ -688,7 +873,6 @@ class ImportPrix(models.TransientModel):
                     )
                     continue
 
-                # ── Expire overlapping pricelist item ─────────────────────────
                 existing_item = self.env['product.pricelist.item'].search([
                     ('pricelist_id', '=', pricelist.id),
                     ('product_id',   '=', product.id),
@@ -702,25 +886,21 @@ class ImportPrix(models.TransientModel):
                         ).date()
                     })
 
-                # ── Create pricelist item ─────────────────────────────────────
                 self.env['product.pricelist.item'].create({
                     'applied_on':    '0_product_variant',
                     'pricelist_id':  pricelist.id,
                     'product_id':    product.id,
                     'fixed_price':   record.prix_de_vente,
                     'compute_price': 'fixed',
-                    'min_quantity': record.quantite_min or 1,
+                    'min_quantity':  record.quantite_min or 1,
                     'date_start':    record.date_du,
                     'date_end':      record.date_au,
                 })
 
-                # ── Generate sequence and validate ────────────────────────────
-                next_seq = self._get_next_sequence()
-
                 record.write({
                     'is_validate':   True,
                     'date_creation': today,
-                    'sequence':      next_seq,
+                    'sequence':      self._get_next_sequence(),
                 })
                 success_count += 1
 

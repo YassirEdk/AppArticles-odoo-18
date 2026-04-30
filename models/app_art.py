@@ -23,6 +23,14 @@ class AppArticle(models.Model):
         index=True,
     )
 
+    # ── Sequence ──────────────────────────────────────────────────────────────
+    sequence = fields.Char(
+        string='Sequence',
+        help='Auto-generated sequence e.g. P0001',
+        copy=False,
+        index=True,
+    )
+
     # ── Classification ───────────────────────────────────────────────────────
     categorie_nom_complet = fields.Char(
         string='Category Full Name',
@@ -35,10 +43,6 @@ class AppArticle(models.Model):
     libelle_style = fields.Char(
         string='Style Label',
         help='Style display label (Libellé Style)',
-    )
-    sequence = fields.Integer(
-        string='Sequence',
-        help='Display / sort order (Séquence)',
     )
 
     # ── Product identity ─────────────────────────────────────────────────────
@@ -245,7 +249,6 @@ class ProductTemplateAppArt(models.Model):
     x_studio_origine_pays = fields.Char(string='Origine Pays')
     x_studio_composition  = fields.Char(string='Composition')
 
-    # Computed field that aggregates all variant image URLs for display
     image_urls_display = fields.Text(
         string='Image URLs',
         compute='_compute_image_urls_display',
@@ -262,6 +265,7 @@ class ProductTemplateAppArt(models.Model):
                         if url and url not in urls:
                             urls.append(url)
             tmpl.image_urls_display = '\n'.join(urls) if urls else ''
+
 
 # ══════════════════════════════════════════════════════════════════════════════
 # product.product — fields used by prestashop_product.py

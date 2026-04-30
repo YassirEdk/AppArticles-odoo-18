@@ -58,6 +58,14 @@ class AppCategorie(models.Model):
         help='Validation flag',
     )
 
+    # ── Reference ─────────────────────────────────────────────────────────────
+    sequence = fields.Char(
+        string='Sequence',
+        help='Auto-generated sequence e.g. C0001',
+        copy=False,
+        index=True,
+    )
+
     # ── Description ───────────────────────────────────────────────────────────
     description = fields.Char(
         string='Description',

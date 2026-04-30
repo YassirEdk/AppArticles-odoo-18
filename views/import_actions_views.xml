@@ -8,7 +8,10 @@
         <field name="binding_model_id" search="[('model', '=', 'app.article')]" model="ir.model"/>
         <field name="state">code</field>
         <field name="code">
-            env['import.article'].action_import_article()
+result = env['import.article'].with_context(
+    active_ids=env.context.get('active_ids', []),
+).action_import_article()
+action = result
         </field>
     </record>
 
@@ -19,7 +22,10 @@
         <field name="binding_model_id" search="[('model', '=', 'app.categorie')]" model="ir.model"/>
         <field name="state">code</field>
         <field name="code">
-            env['import.categorie'].action_import_categorie()
+result = env['import.categorie'].with_context(
+    active_ids=env.context.get('active_ids', []),
+).action_import_categorie()
+action = result
         </field>
     </record>
 
@@ -30,7 +36,10 @@
         <field name="binding_model_id" search="[('model', '=', 'app.facture')]" model="ir.model"/>
         <field name="state">code</field>
         <field name="code">
-            env['import.facture'].action_import_facture()
+result = env['import.facture'].with_context(
+    active_ids=env.context.get('active_ids', []),
+).action_import_facture()
+action = result
         </field>
     </record>
 
@@ -41,7 +50,10 @@
         <field name="binding_model_id" search="[('model', '=', 'app.prix')]" model="ir.model"/>
         <field name="state">code</field>
         <field name="code">
-            env['import.prix'].action_import_prix()
+result = env['import.prix'].with_context(
+    active_ids=env.context.get('active_ids', []),
+).action_import_prix()
+action = result
         </field>
     </record>
 
@@ -52,7 +64,40 @@
         <field name="binding_model_id" search="[('model', '=', 'app.transfer')]" model="ir.model"/>
         <field name="state">code</field>
         <field name="code">
-            env['import.transfer'].action_import_transfer()
+result = env['import.transfer'].with_context(
+    active_ids=env.context.get('active_ids', []),
+).action_import_transfer()
+action = result
+        </field>
+    </record>
+
+    <!-- Duplicate confirmation wizard -->
+    <record id="view_import_article_duplicate_wizard" model="ir.ui.view">
+        <field name="name">import.article.duplicate.wizard.form</field>
+        <field name="model">import.article.duplicate.wizard</field>
+        <field name="arch" type="xml">
+            <form string="Doublons Détectés">
+                <sheet>
+                    <group>
+                        <field name="duplicate_info"
+                               widget="text"
+                               readonly="1"
+                               style="white-space:pre; color:#e65c00; font-weight:bold;"/>
+                    </group>
+                    <field name="duplicate_ids" invisible="1"/>
+                    <field name="action_ids"    invisible="1"/>
+                </sheet>
+                <footer>
+                    <button name="action_confirm_import"
+                            string="✅ Confirmer l'import"
+                            type="object"
+                            class="btn-primary"/>
+                    <button name="action_cancel_import"
+                            string="❌ Ignorer les doublons"
+                            type="object"
+                            class="btn-danger"/>
+                </footer>
+            </form>
         </field>
     </record>
 

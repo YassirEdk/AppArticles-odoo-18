@@ -18,6 +18,7 @@
                 <field name="niveau_6"    optional="hide"/>
                 <field name="description" optional="hide"/>
                 <field name="is_validate"/>
+                 <field name="sequence"  optional="show"/>
             </tree>
         </field>
     </record>
@@ -34,6 +35,7 @@
                             <field name="gender"       readonly="is_validate"/>
                             <field name="type"         readonly="is_validate"/>
                             <field name="sous_categor" readonly="is_validate"/>
+                            <field name="sequence"     readonly="1"/>
                         </group>
                         <group string="Hierarchy">
                             <field name="niveau_2" readonly="is_validate"/>
