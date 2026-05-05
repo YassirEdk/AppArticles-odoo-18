@@ -44,4 +44,24 @@
         </field>
     </record>
 
+    <record id="view_product_template_only_form_inherit_appart" model="ir.ui.view">
+    <field name="name">product.template.only.form.inherit.appart.sync</field>
+    <field name="model">product.template</field>
+    <field name="inherit_id" ref="product.product_template_only_form_view"/>
+    <field name="arch" type="xml">
+        <xpath expr="//page[@name='variants']" position="after">
+            <page string="Sync &amp; Images" name="variant_sync">
+                <group>
+                    <group string="PrestaShop">
+                        <field name="id_prestashop" readonly="1" string="PrestaShop ID"/>
+                        <field name="x_studio_item_id" readonly="1"/>
+                        <field name="x_studio_marque" readonly="1"/>
+                        <field name="x_studio_origine_pays" readonly="1"/>
+                    </group>
+                </group>
+            </page>
+        </xpath>
+    </field>
+</record>
+
 </odoo>

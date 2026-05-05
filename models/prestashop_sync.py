@@ -29,6 +29,32 @@ class ProductCategory(models.Model):
 
 
 # ═════════════════════════════════════════════════════════════════════
+# product.attribute  — add id_prestashop field for bidirectional sync
+# ═════════════════════════════════════════════════════════════════════
+
+class ProductAttribute(models.Model):
+    _inherit = 'product.attribute'
+
+    id_prestashop = fields.Integer(
+        string="PrestaShop ID",
+        default=0,
+        copy=False,
+        index=True,
+    )
+
+
+class ProductAttributeValue(models.Model):
+    _inherit = 'product.attribute.value'
+
+    id_prestashop = fields.Integer(
+        string="PrestaShop ID",
+        default=0,
+        copy=False,
+        index=True,
+    )
+
+
+# ═════════════════════════════════════════════════════════════════════
 # product.template  — extra field + sync button
 # ═════════════════════════════════════════════════════════════════════
 
@@ -140,15 +166,39 @@ class ProductProduct(models.Model):
             return
         stock_id = stock_id_elem.text
 
+        # ── Read ALL existing fields from PS and echo them back ──
+        # PrestaShop requires depends_on_stock (error code 41).
+        # We also preserve id_shop and id_warehouse so the correct
+        # shop stock record is updated and the quantity shows on the front-end.
+        def _text(elem, tag, default="0"):
+            e = elem.find(tag)
+            return (e.text or default) if e is not None else default
+
+        depends_on_stock = _text(stock_elem, "depends_on_stock", "0")
+        out_of_stock     = _text(stock_elem, "out_of_stock",      "2")
+        id_shop          = _text(stock_elem, "id_shop",           "1")
+        id_warehouse     = _text(stock_elem, "id_warehouse",      "0")
+
         xml_data = f"""<?xml version="1.0" encoding="UTF-8"?>
 <prestashop xmlns:xlink="http://www.w3.org/1999/xlink">
   <stock_available>
     <id>{stock_id}</id>
     <id_product>{ps_product_id}</id_product>
     <id_product_attribute>{ps_combination_id}</id_product_attribute>
+    <id_shop>{id_shop}</id_shop>
+    <id_warehouse>{id_warehouse}</id_warehouse>
     <quantity>{int(qty)}</quantity>
+    <depends_on_stock>{depends_on_stock}</depends_on_stock>
+    <out_of_stock>{out_of_stock}</out_of_stock>
   </stock_available>
 </prestashop>"""
+
+        _logger.debug(
+            f"[PS STOCK] PUT stock_available/{stock_id}: "
+            f"product={ps_product_id} combination={ps_combination_id} "
+            f"qty={int(qty)} shop={id_shop} warehouse={id_warehouse} "
+            f"depends_on_stock={depends_on_stock}"
+        )
 
         resp = requests.put(
             f"{PRESTASHOP_URL}/stock_availables/{stock_id}",
@@ -160,7 +210,8 @@ class ProductProduct(models.Model):
         if resp.status_code in [200, 201]:
             _logger.info(
                 f"[PS STOCK] Updated stock_available/{stock_id}: "
-                f"product={ps_product_id} combination={ps_combination_id} qty={int(qty)}"
+                f"product={ps_product_id} combination={ps_combination_id} "
+                f"qty={int(qty)} shop={id_shop}"
             )
         else:
             _logger.error(
@@ -188,6 +239,8 @@ class PrestashopSync(models.TransientModel):
     categories_exported      = fields.Integer(string="Catégories exportées",   readonly=True)
     categories_created       = fields.Integer(string="Catégories créées",      readonly=True)
     categories_existing      = fields.Integer(string="Catégories existantes",  readonly=True)
+    attributes_exported      = fields.Integer(string="Attributs exportés",     readonly=True)
+    values_exported          = fields.Integer(string="Valeurs exportées",      readonly=True)
     attributes_created       = fields.Integer(string="Attributs créés",        readonly=True)
     attributes_existing      = fields.Integer(string="Attributs existants",    readonly=True)
     values_created           = fields.Integer(string="Valeurs créées",         readonly=True)
@@ -207,6 +260,8 @@ class PrestashopSync(models.TransientModel):
             'categories_exported':  0,
             'categories_created':   0,
             'categories_existing':  0,
+            'attributes_exported':  0,
+            'values_exported':      0,
             'attributes_created':   0,
             'attributes_existing':  0,
             'values_created':       0,
@@ -224,14 +279,21 @@ class PrestashopSync(models.TransientModel):
         # ── Step 2: Import all PS categories → Odoo (gets PS IDs back)
         self._import_categories(result)
 
-        # ── Step 3: Attributes & Products (import only) ───────────────
+        # ── Step 3: Export new Odoo attributes → PrestaShop ──────────
+        self._export_attributes(result)
+
+        # ── Step 4: Import PS attributes → Odoo (gets PS IDs back) ───
         self._import_attributes(result)
+
+        # ── Step 5: Products ──────────────────────────────────────────
         self._import_products(result)
 
         self.write({
             'categories_exported':  result['categories_exported'],
             'categories_created':   result['categories_created'],
             'categories_existing':  result['categories_existing'],
+            'attributes_exported':  result['attributes_exported'],
+            'values_exported':      result['values_exported'],
             'attributes_created':   result['attributes_created'],
             'attributes_existing':  result['attributes_existing'],
             'values_created':       result['values_created'],
@@ -244,7 +306,9 @@ class PrestashopSync(models.TransientModel):
             'result_message': (
                 f"Sync Odoo ↔ PrestaShop terminé!\n\n"
                 f"── EXPORT Odoo → PrestaShop ────\n"
-                f"  Catégories exportées : {result['categories_exported']}\n\n"
+                f"  Catégories exportées : {result['categories_exported']}\n"
+                f"  Attributs exportés   : {result['attributes_exported']}\n"
+                f"  Valeurs exportées    : {result['values_exported']}\n\n"
                 f"── IMPORT PrestaShop → Odoo ────\n"
                 f"── CATÉGORIES ──────────────────\n"
                 f"  Créées    : {result['categories_created']}\n"
@@ -449,6 +513,183 @@ class PrestashopSync(models.TransientModel):
         text = text.encode('ascii', 'ignore').decode('ascii')
         text = re.sub(r'[^\w\s-]', '', text).strip().lower()
         return re.sub(r'[\s_-]+', '-', text) or 'category'
+
+
+    # ─────────────────────────────────────────────
+    # EXPORT: Odoo attributes → PrestaShop
+    # ─────────────────────────────────────────────
+
+    @api.model
+    def _export_attributes(self, result):
+        """
+        Push Odoo product.attribute records to PrestaShop.
+        - Attributes with id_prestashop=0 are always exported.
+        - Attributes with id_prestashop>0 are verified against PS;
+          if they no longer exist in PS they are reset and re-exported.
+        Then push each attribute value via POST /product_option_values.
+        Saves the returned PS IDs back on the Odoo records.
+        """
+        _logger.info("[Odoo->PS] Exporting attributes to PrestaShop...")
+
+        # Fetch all existing PS attribute IDs in one call
+        ps_existing_ids = set()
+        try:
+            resp_check = requests.get(
+                f"{PRESTASHOP_URL}/product_options",
+                auth=AUTH,
+                params={"display": "full", "limit": "10000"},
+                timeout=30,
+            )
+            if resp_check.status_code == 200:
+                root_check = ET.fromstring(resp_check.content)
+                for opt in root_check.findall(".//product_option"):
+                    id_elem = opt.find("id")
+                    if id_elem is not None and id_elem.text:
+                        ps_existing_ids.add(int(id_elem.text))
+        except Exception as e:
+            _logger.error(f"[Odoo->PS] Error fetching PS attribute IDs: {e}")
+
+        # Reset ghost attributes (have PS ID but don't exist in PS anymore)
+        all_attrs = self.env['product.attribute'].search([])
+        ghost_attrs = all_attrs.filtered(
+            lambda a: a.id_prestashop and a.id_prestashop not in ps_existing_ids
+        )
+        if ghost_attrs:
+            _logger.warning(
+                f"[Odoo->PS] {len(ghost_attrs)} attribute(s) have PS IDs "
+                f"but don't exist in PS anymore - resetting and re-exporting."
+            )
+            for attr in ghost_attrs:
+                attr.value_ids.write({'id_prestashop': 0})
+            ghost_attrs.write({'id_prestashop': 0})
+
+        # Find all attributes that need export
+        attrs_to_export = self.env['product.attribute'].search([
+            ('id_prestashop', '=', 0),
+        ])
+
+        if not attrs_to_export:
+            _logger.info("[Odoo->PS] No new attributes to export.")
+            return
+
+        _logger.info(f"[Odoo->PS] {len(attrs_to_export)} attributes to export.")
+
+        for attr in attrs_to_export:
+            new_ps_id = self._create_ps_attribute(attr.name)
+            if not new_ps_id:
+                result['errors'] += 1
+                continue
+
+            attr.write({'id_prestashop': new_ps_id})
+            result['attributes_exported'] += 1
+            _logger.info(
+                f"[Odoo→PS] Attribute exported: '{attr.name}' → PS ID {new_ps_id}"
+            )
+
+            # Export each value that has no PS ID yet
+            values_to_export = attr.value_ids.filtered(
+                lambda v: not v.id_prestashop
+            )
+            for val in values_to_export:
+                new_val_ps_id = self._create_ps_attribute_value(
+                    val.name, new_ps_id
+                )
+                if not new_val_ps_id:
+                    result['errors'] += 1
+                    continue
+                val.write({'id_prestashop': new_val_ps_id})
+                result['values_exported'] += 1
+                _logger.info(
+                    f"[Odoo→PS] Value exported: '{val.name}' "
+                    f"(attr: '{attr.name}') → PS ID {new_val_ps_id}"
+                )
+
+    def _create_ps_attribute(self, name):
+        """
+        POST /product_options — creates an attribute group in PrestaShop.
+        Returns the new PS ID, or None on failure.
+        """
+        xml_data = f"""<?xml version="1.0" encoding="UTF-8"?>
+<prestashop xmlns:xlink="http://www.w3.org/1999/xlink">
+  <product_option>
+    <is_color_group><![CDATA[0]]></is_color_group>
+    <group_type><![CDATA[select]]></group_type>
+    <name>
+      <language id="{LANG_ID}"><![CDATA[{name}]]></language>
+    </name>
+    <public_name>
+      <language id="{LANG_ID}"><![CDATA[{name}]]></language>
+    </public_name>
+  </product_option>
+</prestashop>"""
+
+        try:
+            resp = requests.post(
+                f"{PRESTASHOP_URL}/product_options",
+                auth=AUTH,
+                headers=HEADERS,
+                data=xml_data.encode("utf-8"),
+                timeout=30,
+            )
+            if resp.status_code in [200, 201]:
+                root = ET.fromstring(resp.content)
+                id_elem = root.find(".//product_option/id")
+                if id_elem is not None and id_elem.text:
+                    return int(id_elem.text)
+                _logger.warning(
+                    f"[Odoo→PS] Attribute '{name}' created but no ID returned."
+                )
+            else:
+                _logger.error(
+                    f"[Odoo→PS] POST /product_options failed for '{name}': "
+                    f"HTTP {resp.status_code} — {resp.text[:300]}"
+                )
+        except Exception as e:
+            _logger.error(f"[Odoo→PS] Exception creating attribute '{name}': {e}")
+        return None
+
+    def _create_ps_attribute_value(self, name, ps_attr_id):
+        """
+        POST /product_option_values — creates an attribute value in PrestaShop.
+        Returns the new PS ID, or None on failure.
+        """
+        xml_data = f"""<?xml version="1.0" encoding="UTF-8"?>
+<prestashop xmlns:xlink="http://www.w3.org/1999/xlink">
+  <product_option_value>
+    <id_attribute_group>{ps_attr_id}</id_attribute_group>
+    <color><![CDATA[]]></color>
+    <name>
+      <language id="{LANG_ID}"><![CDATA[{name}]]></language>
+    </name>
+  </product_option_value>
+</prestashop>"""
+
+        try:
+            resp = requests.post(
+                f"{PRESTASHOP_URL}/product_option_values",
+                auth=AUTH,
+                headers=HEADERS,
+                data=xml_data.encode("utf-8"),
+                timeout=30,
+            )
+            if resp.status_code in [200, 201]:
+                root = ET.fromstring(resp.content)
+                id_elem = root.find(".//product_option_value/id")
+                if id_elem is not None and id_elem.text:
+                    return int(id_elem.text)
+                _logger.warning(
+                    f"[Odoo→PS] Value '{name}' created but no ID returned."
+                )
+            else:
+                _logger.error(
+                    f"[Odoo→PS] POST /product_option_values failed for '{name}': "
+                    f"HTTP {resp.status_code} — {resp.text[:300]}"
+                )
+        except Exception as e:
+            _logger.error(
+                f"[Odoo→PS] Exception creating attribute value '{name}': {e}"
+            )
+        return None
 
     # ─────────────────────────────────────────────
     # 1. IMPORT CATEGORIES  PrestaShop → Odoo
@@ -761,6 +1002,18 @@ class PrestashopSync(models.TransientModel):
 
     @api.model
     def _import_combinations(self, ps_product_id, odoo_tmpl, result):
+        """
+        Fetch PS combinations for a product and link them to Odoo variants.
+
+        Matching priority:
+          1. Already linked  (id_prestashop_variant == combo_id)
+          2. Internal ref    (default_code == combo reference)
+          3. Barcode         (barcode == combo ean13)
+          4. Attribute values (match PS option values → Odoo attribute values)
+
+        We NEVER fall back to "first variant" — that caused wrong IDs being
+        saved across all variants of the same product.
+        """
         try:
             resp = requests.get(
                 f"{PRESTASHOP_URL}/combinations",
@@ -791,25 +1044,34 @@ class PrestashopSync(models.TransientModel):
                     combo_ref = (combo_ref_elem.text or "").strip() if combo_ref_elem is not None else ""
                     combo_ean = (combo_ean_elem.text or "").strip() if combo_ean_elem is not None else ""
 
+                    odoo_variant = None
+
+                    # ── 1. Already linked ────────────────────────────────────
                     odoo_variant = self.env['product.product'].search([
                         ('id_prestashop_variant', '=', combo_id),
                     ], limit=1)
 
+                    # ── 2. Match by internal reference ───────────────────────
                     if not odoo_variant and combo_ref:
                         odoo_variant = self.env['product.product'].search([
                             ('default_code',    '=', combo_ref),
                             ('product_tmpl_id', '=', odoo_tmpl.id),
                         ], limit=1)
 
+                    # ── 3. Match by barcode ───────────────────────────────────
                     if not odoo_variant and combo_ean:
                         odoo_variant = self.env['product.product'].search([
                             ('barcode',         '=', combo_ean),
                             ('product_tmpl_id', '=', odoo_tmpl.id),
                         ], limit=1)
 
+                    # ── 4. Match by attribute values ──────────────────────────
                     if not odoo_variant:
-                        odoo_variant = odoo_tmpl.product_variant_ids[:1]
+                        odoo_variant = self._match_variant_by_attributes(
+                            combo, odoo_tmpl
+                        )
 
+                    # ── Save link if found ────────────────────────────────────
                     if odoo_variant:
                         update_vals = {'id_prestashop_variant': combo_id}
                         if combo_ref:
@@ -818,7 +1080,17 @@ class PrestashopSync(models.TransientModel):
                             update_vals['barcode'] = combo_ean
                         odoo_variant.write(update_vals)
                         result['variants_existing'] += 1
+                        _logger.info(
+                            f"[PS→Odoo] Linked combination {combo_id} "
+                            f"→ variant '{odoo_variant.display_name}'"
+                        )
                     else:
+                        # Cannot match — log and skip rather than guess
+                        _logger.warning(
+                            f"[PS→Odoo] Could not match PS combination {combo_id} "
+                            f"(ref='{combo_ref}') to any Odoo variant of "
+                            f"'{odoo_tmpl.name}' — skipped."
+                        )
                         result['variants_created'] += 1
 
                 except Exception as e:
@@ -831,3 +1103,58 @@ class PrestashopSync(models.TransientModel):
                 f"PS product {ps_product_id}: {e}"
             )
             result['errors'] += 1
+
+    @api.model
+    def _match_variant_by_attributes(self, combo_elem, odoo_tmpl):
+        """
+        Try to find the Odoo product.product variant that matches a PS combination
+        by comparing the combination's product_option_values to the variant's
+        attribute value names.
+
+        Returns a single product.product record or None.
+        """
+        try:
+            # Collect PS option value IDs from the combination XML
+            ps_value_ids = []
+            for assoc in combo_elem.findall(".//product_option_values/product_option_value"):
+                id_elem = assoc.find("id")
+                if id_elem is not None and id_elem.text:
+                    ps_value_ids.append(int(id_elem.text))
+
+            if not ps_value_ids:
+                return None
+
+            # Fetch the names of those PS option values
+            ps_value_names = set()
+            for ps_val_id in ps_value_ids:
+                resp = requests.get(
+                    f"{PRESTASHOP_URL}/product_option_values/{ps_val_id}",
+                    auth=AUTH,
+                    params={"display": "full"},
+                    timeout=10,
+                )
+                if resp.status_code == 200:
+                    r = ET.fromstring(resp.content)
+                    name_elem = r.find(f".//name/language[@id='{LANG_ID}']")
+                    if name_elem is not None and name_elem.text:
+                        ps_value_names.add(name_elem.text.strip().lower())
+
+            if not ps_value_names:
+                return None
+
+            # Find the Odoo variant whose attribute value names match exactly
+            for variant in odoo_tmpl.product_variant_ids:
+                odoo_value_names = {
+                    v.name.strip().lower()
+                    for v in variant.product_template_attribute_value_ids.mapped(
+                        'product_attribute_value_id'
+                    )
+                }
+                if odoo_value_names == ps_value_names:
+                    return variant
+
+        except Exception as e:
+            _logger.warning(
+                f"[PS→Odoo] _match_variant_by_attributes error: {e}"
+            )
+        return None

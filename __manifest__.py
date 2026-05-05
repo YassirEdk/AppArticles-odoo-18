@@ -29,7 +29,8 @@
         'views/prestashop_sync_views.xml',
         'views/product_views.xml',
         'views/product_filters.xml',
-        'views/stock_button.xml'
+        'views/stock_button.xml',
+        'views/button_product.xml',
 
     ],
     'installable': True,
