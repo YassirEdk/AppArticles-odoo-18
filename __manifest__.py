@@ -14,7 +14,7 @@
     'category': '',
     
     'depends': [
-        'base','product','stock','purchase','account','sale',
+        'base','product','stock','purchase','account','sale','Outletna',
         ],
 
     'data': [
@@ -26,7 +26,11 @@
         'views/app_transfer_views.xml',
         'views/app_prix_views.xml',
         'views/app_articles_menus.xml',
+        'views/prestashop_sync_views.xml',
         'views/product_views.xml',
+        'views/product_filters.xml',
+        'views/stock_button.xml'
+
     ],
     'installable': True,
     'application': True,

@@ -1,0 +1,36 @@
+<?xml version="1.0" encoding="utf-8"?>
+<odoo>
+
+    <!-- Search View: Template -->
+    <record id="product_template_search_view_inherit_presta" model="ir.ui.view">
+        <field name="name">product.template.search.presta</field>
+        <field name="model">product.template</field>
+        <field name="inherit_id" ref="product.product_template_search_view"/>
+        <field name="arch" type="xml">
+            <xpath expr="//filter[@name='filter_to_sell']" position="after">
+                <separator/>
+                <filter string="Unexported to Presta" name="unexported" 
+                        domain="['|', ('id_prestashop', '=', 0), ('id_prestashop', '=', False)]"/>
+                <filter string="Exported to Presta" name="exported" 
+                        domain="[('id_prestashop', '>', 0)]"/>
+            </xpath>
+        </field>
+    </record>
+
+    <!-- Search View: Variant -->
+    <record id="product_product_search_view_inherit_presta" model="ir.ui.view">
+        <field name="name">product.product.search.presta</field>
+        <field name="model">product.product</field>
+        <field name="inherit_id" ref="product.product_search_form_view"/>
+        <field name="arch" type="xml">
+            <xpath expr="//filter[@name='filter_to_sell']" position="after">
+                <separator/>
+                <filter string="Unexported to Presta" name="unexported" 
+                        domain="['|', ('id_prestashop', '=', 0), ('id_prestashop', '=', False)]"/>
+                <filter string="Exported to Presta" name="exported" 
+                        domain="[('id_prestashop', '>', 0)]"/>
+            </xpath>
+        </field>
+    </record>
+
+</odoo>

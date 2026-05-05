@@ -10,3 +10,4 @@ access_import_facture_user,import.facture user,model_import_facture,,1,1,1,1
 access_import_prix_user,import.prix user,model_import_prix,,1,1,1,1
 access_import_transfer_user,import.transfer user,model_import_transfer,,1,1,1,1
 access_import_article_duplicate_wizard,import.article.duplicate.wizard,model_import_article_duplicate_wizard,base.group_user,1,1,1,1
+access_prestashop_sync,prestashop.sync,model_prestashop_sync,,1,1,1,1

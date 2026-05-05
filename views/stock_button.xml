@@ -1,0 +1,59 @@
+<?xml version="1.0" encoding="utf-8"?>
+<odoo>
+
+    <!-- ════════════════════════════════════════════════════════ -->
+    <!-- 1. Header button on product.template form view         -->
+    <!--    Syncs stock for this product's variants             -->
+    <!-- ════════════════════════════════════════════════════════ -->
+    <record id="product_template_form_view_stock_sync_button" model="ir.ui.view">
+        <field name="name">product.template.form.stock.sync.button</field>
+        <field name="model">product.template</field>
+        <field name="inherit_id" ref="product.product_template_only_form_view"/>
+        <field name="arch" type="xml">
+            <xpath expr="//sheet" position="before">
+                <header>
+                    <button name="action_sync_stock_to_prestashop_from_template"
+                            string="🔄 Sync Stock → PrestaShop"
+                            type="object"
+                            class="btn-primary"
+                            confirm="Lancer la synchronisation du stock vers PrestaShop ?"/>
+                </header>
+            </xpath>
+        </field>
+    </record>
+
+    <!-- ════════════════════════════════════════════════════════ -->
+    <!-- 2. Context action on product.product list view         -->
+    <!--    Select products → Action → Sync Stock → PrestaShop  -->
+    <!-- ════════════════════════════════════════════════════════ -->
+    <record id="action_server_sync_stock_prestashop" model="ir.actions.server">
+        <field name="name">Sync Stock → PrestaShop</field>
+        <field name="model_id" ref="product.model_product_product"/>
+        <field name="binding_model_id" ref="product.model_product_product"/>
+        <field name="binding_view_types">list,form</field>
+        <field name="state">code</field>
+        <field name="code">
+            records.action_sync_stock_to_prestashop()
+        </field>
+    </record>
+
+    <!-- ════════════════════════════════════════════════════════ -->
+    <!-- 3. Menu entry: full daily stock sync (manual trigger)  -->
+    <!--    Inventory → Operations → Sync Stock → PrestaShop    -->
+    <!-- ════════════════════════════════════════════════════════ -->
+    <record id="action_server_full_stock_sync" model="ir.actions.server">
+        <field name="name">Synchroniser tout le stock → PrestaShop</field>
+        <field name="model_id" ref="product.model_product_product"/>
+        <field name="state">code</field>
+        <field name="code">
+            env['product.product'].cron_monitor_stock_changes()
+        </field>
+    </record>
+
+    <menuitem id="menu_stock_sync_prestashop"
+              name="Sync Stock → PrestaShop"
+              parent="stock.menu_stock_warehouse_mgmt"
+              action="action_server_full_stock_sync"
+              sequence="99"/>
+
+</odoo>

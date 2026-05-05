@@ -871,22 +871,28 @@ class ImportPrix(models.TransientModel):
                 continue
 
             try:
+                # ── Groupe de prix — find or create ───────────────────────────
                 if not record.groupe_de_prix:
-                    errors.append(f"[{record.reference_article}] Groupe de prix manquant.")
+                    errors.append(
+                        f"[{record.code_barre or record.reference_article}] "
+                        f"Groupe de prix manquant."
+                    )
                     continue
 
                 pricelist = self.env['product.pricelist'].search(
                     [('name', 'ilike', record.groupe_de_prix)], limit=1
                 )
                 if not pricelist:
-                    errors.append(
-                        f"[{record.reference_article}] Groupe de prix introuvable : "
-                        f"'{record.groupe_de_prix}'."
-                    )
-                    continue
+                    pricelist = self.env['product.pricelist'].create({
+                        'name':        record.groupe_de_prix,
+                        'currency_id': self.env.company.currency_id.id,
+                    })
 
+                # ── Barcode ───────────────────────────────────────────────────
                 if not record.code_barre:
-                    errors.append(f"[{record.reference_article}] Code-barres manquant.")
+                    errors.append(
+                        f"[{record.reference_article}] Code-barres manquant."
+                    )
                     continue
 
                 product = self.env['product.product'].search(
@@ -897,33 +903,39 @@ class ImportPrix(models.TransientModel):
                 )
                 if not product:
                     errors.append(
-                        f"[{record.reference_article}] Code-barres '{record.code_barre}' "
+                        f"[{record.code_barre}] Code-barres '{record.code_barre}' "
                         f"introuvable dans Odoo."
                     )
                     continue
 
+                # ── Date validation ───────────────────────────────────────────
                 if not record.date_du:
-                    errors.append(f"[{record.reference_article}] Date Du manquante.")
+                    errors.append(
+                        f"[{record.code_barre}] Date Du manquante."
+                    )
                     continue
 
                 if not record.date_au:
-                    errors.append(f"[{record.reference_article}] Date Au manquante.")
+                    errors.append(
+                        f"[{record.code_barre}] Date Au manquante."
+                    )
                     continue
 
                 if record.date_du < today:
                     errors.append(
-                        f"[{record.reference_article}] Date Du ({record.date_du}) "
+                        f"[{record.code_barre}] Date Du ({record.date_du}) "
                         f"est antérieure à aujourd'hui ({today})."
                     )
                     continue
 
                 if record.date_au <= record.date_du:
                     errors.append(
-                        f"[{record.reference_article}] Date Au ({record.date_au}) "
+                        f"[{record.code_barre}] Date Au ({record.date_au}) "
                         f"doit être supérieure à Date Du ({record.date_du})."
                     )
                     continue
 
+                # ── Expire existing overlapping price rule ────────────────────
                 existing_item = self.env['product.pricelist.item'].search([
                     ('pricelist_id', '=', pricelist.id),
                     ('product_id',   '=', product.id),
@@ -937,6 +949,7 @@ class ImportPrix(models.TransientModel):
                         ).date()
                     })
 
+                # ── Create pricelist item ─────────────────────────────────────
                 self.env['product.pricelist.item'].create({
                     'applied_on':    '0_product_variant',
                     'pricelist_id':  pricelist.id,
@@ -957,7 +970,7 @@ class ImportPrix(models.TransientModel):
 
             except Exception as e:
                 errors.append(
-                    f"[{record.reference_article or record.code_barre}] "
+                    f"[{record.code_barre or record.reference_article}] "
                     f"Erreur inattendue : {str(e)}"
                 )
                 continue
