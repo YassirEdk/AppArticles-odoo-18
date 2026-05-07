@@ -1,0 +1,71 @@
+<?xml version="1.0" encoding="utf-8"?>
+<odoo>
+
+    <!-- ══════════════════════════════════════════════════════════
+         PRODUCT TEMPLATE LIST
+         Inventory → Products → select products → buttons
+    ══════════════════════════════════════════════════════════ -->
+    <record id="view_product_template_tree_inherit_button" model="ir.ui.view">
+        <field name="name">product.template.tree.inherit.button</field>
+        <field name="model">product.template</field>
+        <field name="inherit_id" ref="product.product_template_tree_view"/>
+        <field name="arch" type="xml">
+            <header position="inside">
+                <button string="Export to PrestaShop"
+                        type="object"
+                        name="action_export_to_prestashop"
+                        class="oe_highlight"/>
+                <button string="Delete from PS + Odoo"
+                        type="object"
+                        name="action_delete_product_prestashop"
+                        class="btn-danger"
+                        confirm="Are you sure you want to delete this product from PrestaShop and Odoo? This cannot be undone!"/>
+            </header>
+            <field name="default_code" position="after">
+                <field name="id_prestashop" readonly="1" string="PS ID" optional="show"/>
+            </field>
+        </field>
+    </record>
+
+    <!-- ══════════════════════════════════════════════════════════
+         PRODUCT VARIANT LIST
+         Inventory → Products → Variants → select variants → buttons
+    ══════════════════════════════════════════════════════════ -->
+    <record id="view_product_product_tree_inherit_export_button" model="ir.ui.view">
+        <field name="name">product.product.tree.export.combination</field>
+        <field name="model">product.product</field>
+        <field name="inherit_id" ref="product.product_product_tree_view"/>
+        <field name="arch" type="xml">
+            <header position="inside">
+                <!-- Export Odoo variant → create new PS combination -->
+                <button string="Export to PrestaShop"
+                        type="object"
+                        name="action_export_combination_to_prestashop"
+                        class="oe_highlight"/>
+                <!-- Link existing PS combinations → write id_prestashop_variant -->
+                <button string="Import PS IDs"
+                        type="object"
+                        name="action_import_combinations_from_prestashop"/>
+                <!-- Delete from PS + Odoo -->
+                <button string="Delete from PS + Odoo"
+                        type="object"
+                        name="action_delete_combination_prestashop"
+                        class="btn-danger"
+                        confirm="Are you sure you want to delete this variant from PrestaShop and Odoo? This cannot be undone!"/>
+                <!-- Upload images to PS combination -->
+                <button string="Export Images"
+                        type="object"
+                        name="action_export_variant_images_batch"
+                        class="oe_highlight"/>
+                <!-- Sync stock to PS -->
+                <button string="Sync Stock to PS"
+                        type="object"
+                        name="action_sync_stock_to_prestashop"/>
+            </header>
+            <field name="barcode" position="after">
+                <field name="id_prestashop_variant" readonly="1" string="PS Variant ID" optional="show"/>
+            </field>
+        </field>
+    </record>
+
+</odoo>

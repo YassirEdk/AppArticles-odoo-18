@@ -83,6 +83,379 @@ class ProductTemplate(models.Model):
             },
         }
 
+    def action_export_to_prestashop(self):
+        """
+        Export selected product templates to PrestaShop.
+        Skips products already exported (id_prestashop > 0).
+        Uses background queue jobs.
+        """
+        from odoo.exceptions import UserError
+        if not self:
+            raise UserError("No product selected.")
+
+        BATCH_SIZE = 30
+        products_to_export = []
+        skipped_count = 0
+
+        for product in self:
+            if product.id_prestashop and product.id_prestashop != 0:
+                skipped_count += 1
+                _logger.info(
+                    f"[PS EXPORT] Skipped: {product.name} "
+                    f"(already exported as PS product {product.id_prestashop})"
+                )
+                continue
+            if not product.x_studio_item_id:
+                _logger.warning(
+                    f"[PS EXPORT] Skipped: {product.name} (missing reference)"
+                )
+                skipped_count += 1
+                continue
+            products_to_export.append(product)
+
+        if not products_to_export:
+            return {
+                'type': 'ir.actions.client',
+                'tag': 'display_notification',
+                'params': {
+                    'title': 'No Products to Export',
+                    'message': f'{skipped_count} already exported (skipped).',
+                    'type': 'warning',
+                    'sticky': False,
+                }
+            }
+
+        total_products = len(products_to_export)
+        total_batches  = (total_products + BATCH_SIZE - 1) // BATCH_SIZE
+        _logger.info(
+            f"[PS EXPORT] Creating {total_batches} jobs "
+            f"for {total_products} products"
+        )
+
+        for i in range(0, total_products, BATCH_SIZE):
+            batch     = products_to_export[i:i + BATCH_SIZE]
+            batch_ids = [p.id for p in batch]
+            self.with_delay(
+                description=(
+                    f"Export PrestaShop Products "
+                    f"(Batch {(i // BATCH_SIZE) + 1}/{total_batches})"
+                )
+            )._job_export_products_batch(batch_ids)
+
+        return {
+            'type': 'ir.actions.client',
+            'tag': 'display_notification',
+            'params': {
+                'title': 'Export Started!',
+                'message': (
+                    f'{total_products} products queued for export '
+                    f'in {total_batches} batch(es). '
+                    f'Check Queue Jobs menu for progress.'
+                ),
+                'type': 'success',
+                'sticky': True,
+            }
+        }
+
+    def _job_export_products_batch(self, product_ids):
+        """Background job: export a batch of product templates to PS."""
+        products = self.browse(product_ids)
+        if not products:
+            return
+
+        _logger.info(
+            f"[PS EXPORT] Starting export of {len(products)} products..."
+        )
+        success_count = 0
+        failed_count  = 0
+
+        for product in products:
+            try:
+                product_xml = self._prepare_product_xml(product)
+                if not product_xml:
+                    _logger.error(
+                        f"[PS EXPORT] Failed to prepare XML for {product.name}"
+                    )
+                    failed_count += 1
+                    continue
+
+                xml_data = f"""<?xml version="1.0" encoding="UTF-8"?>
+<prestashop xmlns:xlink="http://www.w3.org/1999/xlink">
+{product_xml}
+</prestashop>"""
+
+                response = requests.post(
+                    f"{PRESTASHOP_URL}/products",
+                    auth=AUTH,
+                    headers=HEADERS,
+                    data=xml_data.encode('utf-8'),
+                    timeout=60,
+                )
+
+                if response.status_code in [200, 201]:
+                    root = ET.fromstring(response.content)
+                    product_elem = root.find('.//product')
+                    if product_elem is not None:
+                        ps_id_elem = product_elem.find('id')
+                        if ps_id_elem is not None:
+                            ps_id = int(ps_id_elem.text)
+                            product.write({'id_prestashop': ps_id})
+                            success_count += 1
+                            _logger.info(
+                                f"[PS EXPORT] Exported {product.name} "
+                                f"→ PS ID: {ps_id}"
+                            )
+                            try:
+                                self._upload_product_images(product, ps_id)
+                            except Exception as img_err:
+                                _logger.warning(
+                                    f"[PS EXPORT] Image upload failed for "
+                                    f"{product.name}: {img_err}"
+                                )
+                else:
+                    failed_count += 1
+                    _logger.error(
+                        f"[PS EXPORT] Failed {product.name}: "
+                        f"{response.status_code} - {response.text[:300]}"
+                    )
+
+            except Exception as e:
+                failed_count += 1
+                _logger.error(
+                    f"[PS EXPORT] Exception for {product.name}: {str(e)}"
+                )
+
+        _logger.info(
+            f"[PS EXPORT] Batch done — "
+            f"Success: {success_count}, Failed: {failed_count}"
+        )
+
+    def _prepare_product_xml(self, product):
+        """Build the PS product XML fragment for a product template."""
+        try:
+            # ── Category ──────────────────────────────────────────────
+            category_ids = [2]  # Default: Home
+            if product.categ_id and product.categ_id.id_prestashop:
+                category_ids = [product.categ_id.id_prestashop]
+
+            default_category = category_ids[0]
+            categories_xml = '\n            '.join([
+                f'<category><id><![CDATA[{cat_id}]]></id></category>'
+                for cat_id in category_ids
+            ])
+
+            # ── Manufacturer ───────────────────────────────────────────
+            manufacturer_id = 0
+            if hasattr(product, 'x_studio_marque') and product.x_studio_marque:
+                manufacturer_id = self._get_or_create_ps_manufacturer(
+                    product.x_studio_marque
+                )
+
+            manufacturer_xml = (
+                f'<id_manufacturer><![CDATA[{manufacturer_id}]]></id_manufacturer>'
+            )
+
+            # ── Reference ─────────────────────────────────────────────
+            ref = ''
+            if hasattr(product, 'x_studio_item_id') and product.x_studio_item_id:
+                ref = product.x_studio_item_id
+
+            link_rewrite = re.sub(r'[^a-z0-9-]', '-',
+                                  product.name.lower()).strip('-') or 'product'
+
+            return f"""  <product>
+    <id_category_default><![CDATA[{default_category}]]></id_category_default>
+    {manufacturer_xml}
+    <active><![CDATA[1]]></active>
+    <state><![CDATA[1]]></state>
+    <reference><![CDATA[{ref}]]></reference>
+    <ean13><![CDATA[]]></ean13>
+    <price><![CDATA[{product.list_price:.2f}]]></price>
+    <minimal_quantity><![CDATA[1]]></minimal_quantity>
+    <available_for_order><![CDATA[1]]></available_for_order>
+    <show_price><![CDATA[1]]></show_price>
+    <condition><![CDATA[new]]></condition>
+    <name>
+      <language id="{LANG_ID}"><![CDATA[{product.name}]]></language>
+    </name>
+    <link_rewrite>
+      <language id="{LANG_ID}"><![CDATA[{link_rewrite}]]></language>
+    </link_rewrite>
+    <description_short>
+      <language id="{LANG_ID}"><![CDATA[{product.description_sale or ''}]]></language>
+    </description_short>
+    <description>
+      <language id="{LANG_ID}"><![CDATA[{product.description_sale or ''}]]></language>
+    </description>
+    <associations>
+      <categories>
+        {categories_xml}
+      </categories>
+    </associations>
+  </product>"""
+        except Exception as e:
+            _logger.error(
+                f"[PS EXPORT] Error preparing XML for {product.name}: {e}"
+            )
+            return None
+
+    def _get_or_create_ps_manufacturer(self, name):
+        """Get or create a PS manufacturer by name. Returns PS ID."""
+        try:
+            resp = requests.get(
+                f"{PRESTASHOP_URL}/manufacturers",
+                auth=AUTH,
+                params={'filter[name]': name, 'display': 'full'},
+                timeout=30,
+            )
+            if resp.status_code == 200:
+                root = ET.fromstring(resp.content)
+                for m in root.findall('.//manufacturer'):
+                    name_elem = m.find('name')
+                    id_elem   = m.find('id')
+                    if (name_elem is not None and id_elem is not None
+                            and name_elem.text == name):
+                        return int(id_elem.text)
+
+            # Create manufacturer
+            xml_data = f"""<?xml version="1.0" encoding="UTF-8"?>
+<prestashop xmlns:xlink="http://www.w3.org/1999/xlink">
+  <manufacturer>
+    <active><![CDATA[1]]></active>
+    <name><![CDATA[{name}]]></name>
+  </manufacturer>
+</prestashop>"""
+            resp = requests.post(
+                f"{PRESTASHOP_URL}/manufacturers",
+                auth=AUTH, headers=HEADERS,
+                data=xml_data.encode('utf-8'), timeout=30,
+            )
+            if resp.status_code in [200, 201]:
+                root = ET.fromstring(resp.content)
+                id_elem = root.find('.//manufacturer/id')
+                if id_elem is not None:
+                    return int(id_elem.text)
+        except Exception as e:
+            _logger.error(f"[PS EXPORT] Manufacturer error '{name}': {e}")
+        return 0
+
+    def _upload_product_images(self, product, ps_product_id):
+        """Upload product template images from x_studio_image1 to PS."""
+        image_field = getattr(product, 'x_studio_image1', None)
+        if not image_field:
+            return
+
+        image_urls = [
+            url.strip()
+            for url in image_field.split(';')
+            if url.strip()
+        ]
+        if not image_urls:
+            return
+
+        for idx, image_url in enumerate(image_urls, 1):
+            try:
+                response = requests.get(image_url, timeout=30)
+                if response.status_code != 200:
+                    _logger.error(
+                        f"[PS IMG] Failed to download image {idx} "
+                        f"for {product.name}: {image_url}"
+                    )
+                    continue
+
+                files = {
+                    'image': (
+                        f'product_{ps_product_id}_{idx}.jpg',
+                        response.content,
+                        'image/jpeg',
+                    )
+                }
+                upload_resp = requests.post(
+                    f"{PRESTASHOP_URL}/images/products/{ps_product_id}",
+                    auth=AUTH,
+                    files=files,
+                    timeout=60,
+                )
+                if upload_resp.status_code in [200, 201]:
+                    _logger.info(
+                        f"[PS IMG] Image {idx} uploaded for "
+                        f"{product.name} (PS ID: {ps_product_id})"
+                    )
+                else:
+                    _logger.error(
+                        f"[PS IMG] Image {idx} upload failed for "
+                        f"{product.name}: {upload_resp.status_code}"
+                    )
+            except Exception as e:
+                _logger.error(
+                    f"[PS IMG] Error uploading image {idx} "
+                    f"for {product.name}: {str(e)}"
+                )
+
+    def action_delete_product_prestashop(self):
+        """Delete selected products from both PrestaShop and Odoo."""
+        from odoo.exceptions import UserError
+        if not self:
+            raise UserError("No product selected.")
+
+        success_products = []
+        failed_products  = []
+
+        for product in self:
+            product_name = product.display_name
+
+            if not product.id_prestashop:
+                _logger.warning(
+                    f"[PS DELETE] {product_name} has no PS ID, skipping"
+                )
+                failed_products.append(product_name)
+                continue
+
+            try:
+                resp = requests.delete(
+                    f"{PRESTASHOP_URL}/products/{product.id_prestashop}",
+                    auth=AUTH,
+                    timeout=60,
+                )
+                if resp.status_code in [200, 204, 404]:
+                    success_products.append(product_name)
+                    product.unlink()
+                else:
+                    failed_products.append(product_name)
+                    _logger.error(
+                        f"[PS DELETE] Failed to delete PS product "
+                        f"{product.id_prestashop}: "
+                        f"{resp.status_code} - {resp.text[:200]}"
+                    )
+            except Exception as e:
+                failed_products.append(product_name)
+                _logger.error(
+                    f"[PS DELETE] Exception deleting {product_name}: {e}"
+                )
+
+        parts = []
+        if success_products:
+            parts.append(
+                f"Deleted ({len(success_products)}): "
+                f"{', '.join(success_products[:5])}"
+            )
+        if failed_products:
+            parts.append(
+                f"Failed ({len(failed_products)}): "
+                f"{', '.join(failed_products[:5])}"
+            )
+
+        return {
+            'type': 'ir.actions.client',
+            'tag': 'display_notification',
+            'params': {
+                'title': 'Deletion Summary',
+                'message': '\n'.join(parts) if parts else 'Nothing deleted.',
+                'type': 'success' if not failed_products else 'warning',
+                'sticky': False,
+            }
+        }
+
 
 # ═════════════════════════════════════════════════════════════════════
 # product.product  — extra field + stock sync methods
@@ -99,13 +472,72 @@ class ProductProduct(models.Model):
     )
 
     def action_sync_stock_to_prestashop(self):
-        synced = 0
-        for variant in self:
+        """
+        Queue background jobs to sync stock for selected variants.
+        Batches variants and uses queue_job for async processing.
+        """
+        BATCH_SIZE = 50
+        variants_to_sync = self.filtered(
+            lambda v: v.id_prestashop_variant and v.id_prestashop_variant > 0
+        )
+
+        if not variants_to_sync:
+            return {
+                'type': 'ir.actions.client',
+                'tag': 'display_notification',
+                'params': {
+                    'title': 'Aucune variante',
+                    'message': 'Aucune variante avec un ID PrestaShop trouvée.',
+                    'type': 'warning',
+                    'sticky': False,
+                },
+            }
+
+        total    = len(variants_to_sync)
+        batches  = (total + BATCH_SIZE - 1) // BATCH_SIZE
+        ids_list = variants_to_sync.ids
+
+        for i in range(0, total, BATCH_SIZE):
+            batch_ids   = ids_list[i:i + BATCH_SIZE]
+            batch_num   = (i // BATCH_SIZE) + 1
+            self.with_delay(
+                description=f"Sync Stock PS (Batch {batch_num}/{batches})"
+            )._job_sync_stock_batch(batch_ids)
+
+        _logger.info(
+            f"[PS STOCK] Queued {batches} batch(es) for {total} variants."
+        )
+
+        return {
+            'type': 'ir.actions.client',
+            'tag': 'display_notification',
+            'params': {
+                'title': 'Sync Stock Started!',
+                'message': (
+                    f'{total} variante(s) en attente dans {batches} job(s). '
+                    f'Vérifiez Queue Jobs pour le suivi.'
+                ),
+                'type': 'success',
+                'sticky': True,
+            },
+        }
+
+    def _job_sync_stock_batch(self, variant_ids):
+        """
+        Background job: sync stock for a batch of variants to PrestaShop.
+        """
+        variants = self.browse(variant_ids)
+        if not variants:
+            return
+
+        _logger.info(
+            f"[PS STOCK] Syncing batch of {len(variants)} variants..."
+        )
+        success_count = 0
+        failed_count  = 0
+
+        for variant in variants:
             if not variant.id_prestashop_variant:
-                _logger.warning(
-                    f"[PS STOCK] Variant '{variant.display_name}' "
-                    f"has no PrestaShop variant ID — skipped."
-                )
                 continue
             try:
                 qty = variant.qty_available
@@ -114,22 +546,17 @@ class ProductProduct(models.Model):
                     variant.id_prestashop_variant,
                     qty,
                 )
-                synced += 1
+                success_count += 1
             except Exception as e:
+                failed_count += 1
                 _logger.error(
                     f"[PS STOCK] Error syncing '{variant.display_name}': {e}"
                 )
 
-        return {
-            'type': 'ir.actions.client',
-            'tag': 'display_notification',
-            'params': {
-                'title': 'Sync terminé',
-                'message': f'{synced} variante(s) synchronisée(s) vers PrestaShop.',
-                'type': 'success',
-                'sticky': False,
-            },
-        }
+        _logger.info(
+            f"[PS STOCK] Batch done — "
+            f"Success: {success_count}, Failed: {failed_count}"
+        )
 
     @api.model
     def _push_stock_to_prestashop(self, ps_product_id, ps_combination_id, qty):
@@ -176,8 +603,10 @@ class ProductProduct(models.Model):
 
         depends_on_stock = _text(stock_elem, "depends_on_stock", "0")
         out_of_stock     = _text(stock_elem, "out_of_stock",      "2")
-        id_shop          = _text(stock_elem, "id_shop",           "1")
-        id_warehouse     = _text(stock_elem, "id_warehouse",      "0")
+        # Read id_shop from PS record — echo it back exactly as-is
+        # PS rejects PUT if id_shop doesn't match the stored record
+        id_shop          = _text(stock_elem, "id_shop", "0")
+        id_warehouse     = _text(stock_elem, "id_warehouse", "0")
 
         xml_data = f"""<?xml version="1.0" encoding="UTF-8"?>
 <prestashop xmlns:xlink="http://www.w3.org/1999/xlink">
@@ -221,10 +650,692 @@ class ProductProduct(models.Model):
 
     @api.model
     def cron_monitor_stock_changes(self):
+        """
+        Cron job: queue stock sync jobs for all variants linked to PS.
+        Uses queue_job batches instead of running synchronously.
+        """
+        BATCH_SIZE = 50
         variants = self.search([('id_prestashop_variant', '>', 0)])
-        _logger.info(f"[PS STOCK CRON] Syncing {len(variants)} variants...")
-        variants.action_sync_stock_to_prestashop()
-        _logger.info("[PS STOCK CRON] Done.")
+
+        if not variants:
+            _logger.info("[PS STOCK CRON] No variants to sync.")
+            return
+
+        total    = len(variants)
+        batches  = (total + BATCH_SIZE - 1) // BATCH_SIZE
+        ids_list = variants.ids
+
+        _logger.info(
+            f"[PS STOCK CRON] Queuing {batches} batch(es) "
+            f"for {total} variants..."
+        )
+
+        for i in range(0, total, BATCH_SIZE):
+            batch_ids = ids_list[i:i + BATCH_SIZE]
+            batch_num = (i // BATCH_SIZE) + 1
+            self.with_delay(
+                description=f"Cron Sync Stock PS (Batch {batch_num}/{batches})"
+            )._job_sync_stock_batch(batch_ids)
+
+        _logger.info(
+            f"[PS STOCK CRON] All {batches} batch(es) queued."
+        )
+
+    def action_import_combinations_from_prestashop(self):
+        """
+        For selected variants: fetch their matching PS combinations
+        and write back id_prestashop_variant.
+        Use this when combinations already exist in PS but Odoo has id=0.
+        """
+        from odoo.exceptions import UserError
+        if not self:
+            raise UserError("No variant selected.")
+
+        sync   = self.env['prestashop.sync'].create({})
+        result = {'variants_created': 0, 'variants_existing': 0, 'errors': 0}
+
+        templates = self.mapped('product_tmpl_id').filtered(
+            lambda t: t.id_prestashop > 0
+        )
+
+        for tmpl in templates:
+            sync._import_combinations(tmpl.id_prestashop, tmpl, result)
+
+        return {
+            'type': 'ir.actions.client',
+            'tag': 'display_notification',
+            'params': {
+                'title': 'Import Combinations Done',
+                'message': (
+                    f"Linked: {result['variants_existing']} | "
+                    f"Skipped: {result['variants_created']} | "
+                    f"Errors: {result['errors']}"
+                ),
+                'type': 'success',
+                'sticky': False,
+            }
+        }
+
+
+    def action_export_combination_to_prestashop(self):
+        """
+        Export selected variants as PS combinations.
+        - Checks PS attribute IDs exist (auto-exports if missing)
+        - Creates combination in PS via POST /combinations
+        - Writes back the new PS combination ID to id_prestashop_variant
+        - Skips variants already exported (id_prestashop_variant > 0)
+        """
+        from odoo.exceptions import UserError
+
+        if not self:
+            raise UserError("No variant selected.")
+
+        BATCH_SIZE = 30
+        variants_to_export = []
+        skipped_count = 0
+
+        for variant in self:
+            if variant.id_prestashop_variant and variant.id_prestashop_variant != 0:
+                skipped_count += 1
+                _logger.info(
+                    f"[PS COMBO] Skipped: {variant.display_name} "
+                    f"(already exported as PS combination "
+                    f"{variant.id_prestashop_variant})"
+                )
+                continue
+            if not variant.product_tmpl_id.id_prestashop:
+                _logger.warning(
+                    f"[PS COMBO] Skipped: {variant.display_name} "
+                    f"(missing template id_prestashop)"
+                )
+                skipped_count += 1
+                continue
+            if not variant.product_template_attribute_value_ids:
+                _logger.warning(
+                    f"[PS COMBO] Skipped: {variant.display_name} "
+                    f"(no attributes)"
+                )
+                skipped_count += 1
+                continue
+            variants_to_export.append(variant)
+
+        if not variants_to_export:
+            return {
+                'type': 'ir.actions.client',
+                'tag': 'display_notification',
+                'params': {
+                    'title': 'No Variants to Export',
+                    'message': f'{skipped_count} variants skipped.',
+                    'type': 'warning',
+                    'sticky': False,
+                }
+            }
+
+        total_variants = len(variants_to_export)
+        total_batches = (total_variants + BATCH_SIZE - 1) // BATCH_SIZE
+        _logger.info(
+            f"[PS COMBO] Creating {total_batches} background jobs "
+            f"for {total_variants} variants"
+        )
+
+        for i in range(0, total_variants, BATCH_SIZE):
+            batch = variants_to_export[i:i + BATCH_SIZE]
+            batch_ids = [v.id for v in batch]
+            self.with_delay(
+                description=(
+                    f"Export PS Combinations "
+                    f"(Batch {(i // BATCH_SIZE) + 1}/{total_batches})"
+                )
+            )._job_export_combinations_batch(batch_ids)
+
+        return {
+            'type': 'ir.actions.client',
+            'tag': 'display_notification',
+            'params': {
+                'title': 'Export Started!',
+                'message': (
+                    f'{total_variants} variants queued for export '
+                    f'in {total_batches} batch(es). '
+                    f'Check Queue Jobs menu for progress.'
+                ),
+                'type': 'success',
+                'sticky': True,
+            }
+        }
+
+    def _job_export_combinations_batch(self, variant_ids):
+        """
+        Background job: export a batch of variants as PS combinations.
+        Writes back id_prestashop_variant = PS combination ID after success.
+        """
+        variants = self.browse(variant_ids)
+        if not variants:
+            return
+
+        _logger.info(
+            f"[PS COMBO] Exporting batch of {len(variants)} combinations..."
+        )
+        success_count = 0
+        failed_count = 0
+
+        for variant in variants:
+            try:
+                # ── Ensure PS attributes exist ────────────────────────────
+                option_value_ids = []
+                skip = False
+
+                for attr_val in variant.product_template_attribute_value_ids:
+                    attr = attr_val.attribute_id
+                    val  = attr_val.product_attribute_value_id
+
+                    # Auto-export attribute if missing from PS
+                    if not attr.id_prestashop:
+                        ps_attr_id = self._create_ps_attribute_for_variant(attr.name)
+                        if not ps_attr_id:
+                            _logger.error(
+                                f"[PS COMBO] Cannot create PS attribute "
+                                f"'{attr.name}' for {variant.display_name}"
+                            )
+                            skip = True
+                            break
+                        attr.write({'id_prestashop': ps_attr_id})
+
+                    # Auto-export attribute value if missing from PS
+                    if not val.id_prestashop:
+                        ps_val_id = self._create_ps_attribute_value_for_variant(
+                            val.name, attr.id_prestashop
+                        )
+                        if not ps_val_id:
+                            _logger.error(
+                                f"[PS COMBO] Cannot create PS attribute value "
+                                f"'{val.name}' for {variant.display_name}"
+                            )
+                            skip = True
+                            break
+                        val.write({'id_prestashop': ps_val_id})
+
+                    option_value_ids.append(val.id_prestashop)
+
+                if skip or not option_value_ids:
+                    failed_count += 1
+                    continue
+
+                # ── Build combination XML ─────────────────────────────────
+                option_values_xml = '\n        '.join([
+                    f'<product_option_value><id><![CDATA[{vid}]]></id></product_option_value>'
+                    for vid in option_value_ids
+                ])
+
+                price_diff = variant.lst_price - variant.product_tmpl_id.list_price
+                ref = variant.default_code or ''
+
+                xml_data = f"""<?xml version="1.0" encoding="UTF-8"?>
+<prestashop xmlns:xlink="http://www.w3.org/1999/xlink">
+  <combination>
+    <id_product><![CDATA[{variant.product_tmpl_id.id_prestashop}]]></id_product>
+    <reference><![CDATA[{ref}]]></reference>
+    <ean13><![CDATA[]]></ean13>
+    <price><![CDATA[{price_diff:.2f}]]></price>
+    <minimal_quantity><![CDATA[1]]></minimal_quantity>
+    <associations>
+      <product_option_values>
+        {option_values_xml}
+      </product_option_values>
+    </associations>
+  </combination>
+</prestashop>"""
+
+                # ── POST to PrestaShop ────────────────────────────────────
+                response = requests.post(
+                    f"{PRESTASHOP_URL}/combinations",
+                    auth=AUTH,
+                    headers=HEADERS,
+                    data=xml_data.encode('utf-8'),
+                    timeout=60,
+                )
+
+                if response.status_code in [200, 201]:
+                    root = ET.fromstring(response.content)
+                    ps_combo_id_elem = root.find('.//combination/id')
+
+                    if ps_combo_id_elem is not None:
+                        ps_combo_id = int(ps_combo_id_elem.text)
+                        # ── Write back the PS combination ID ─────────────
+                        variant.write({'id_prestashop_variant': ps_combo_id})
+                        success_count += 1
+                        _logger.info(
+                            f"[PS COMBO] Exported {variant.display_name} "
+                            f"-> PS combination ID: {ps_combo_id}"
+                        )
+                        # ── Fix id_shop=0 on auto-created stock_available ─
+                        # PS creates stock_available with id_shop=0 via API
+                        # which makes stock invisible on the frontend.
+                        # We immediately fix it to id_shop=1.
+                        try:
+                            resp_fix = requests.get(
+                                f"{PRESTASHOP_URL}/stock_availables",
+                                auth=AUTH,
+                                params={
+                                    "filter[id_product_attribute]": ps_combo_id,
+                                    "display": "full",
+                                },
+                                timeout=30,
+                            )
+                            if resp_fix.status_code == 200:
+                                root_fix = ET.fromstring(resp_fix.content)
+                                for se in root_fix.findall(".//stock_available"):
+                                    sid_elem = se.find("id")
+                                    if sid_elem is None:
+                                        continue
+                                    sid = sid_elem.text
+                                    def _t(e, tag, d="0"):
+                                        el = e.find(tag)
+                                        return (el.text or d) if el is not None else d
+                                    fix_xml = f"""<?xml version="1.0" encoding="UTF-8"?>
+<prestashop xmlns:xlink="http://www.w3.org/1999/xlink">
+  <stock_available>
+    <id>{sid}</id>
+    <id_product>{variant.product_tmpl_id.id_prestashop}</id_product>
+    <id_product_attribute>{ps_combo_id}</id_product_attribute>
+    <id_shop>1</id_shop>
+    <id_warehouse>{_t(se, 'id_warehouse', '0')}</id_warehouse>
+    <quantity>0</quantity>
+    <depends_on_stock>{_t(se, 'depends_on_stock', '0')}</depends_on_stock>
+    <out_of_stock>{_t(se, 'out_of_stock', '2')}</out_of_stock>
+  </stock_available>
+</prestashop>"""
+                                    fix_resp = requests.put(
+                                        f"{PRESTASHOP_URL}/stock_availables/{sid}",
+                                        auth=AUTH,
+                                        headers=HEADERS,
+                                        data=fix_xml.encode('utf-8'),
+                                        timeout=30,
+                                    )
+                                    if fix_resp.status_code in [200, 201]:
+                                        _logger.info(
+                                            f"[PS COMBO] Fixed id_shop=1 for "
+                                            f"stock_available/{sid} "
+                                            f"(combination {ps_combo_id})"
+                                        )
+                                    else:
+                                        _logger.warning(
+                                            f"[PS COMBO] Could not fix id_shop "
+                                            f"for stock_available/{sid}: "
+                                            f"{fix_resp.text[:200]}"
+                                        )
+                        except Exception as fix_err:
+                            _logger.warning(
+                                f"[PS COMBO] id_shop fix error for "
+                                f"combination {ps_combo_id}: {fix_err}"
+                            )
+                    else:
+                        failed_count += 1
+                        _logger.error(
+                            f"[PS COMBO] No ID in response for "
+                            f"{variant.display_name}"
+                        )
+                else:
+                    failed_count += 1
+                    _logger.error(
+                        f"[PS COMBO] Failed {variant.display_name}: "
+                        f"{response.status_code} - {response.text[:300]}"
+                    )
+
+            except Exception as e:
+                failed_count += 1
+                _logger.error(
+                    f"[PS COMBO] Exception for {variant.display_name}: {str(e)}"
+                )
+
+        _logger.info(
+            f"[PS COMBO] Batch done — "
+            f"Success: {success_count}, Failed: {failed_count}"
+        )
+
+    def _create_ps_attribute_for_variant(self, name):
+        """Create a PS product_option and return its ID."""
+        xml_data = f"""<?xml version="1.0" encoding="UTF-8"?>
+<prestashop xmlns:xlink="http://www.w3.org/1999/xlink">
+  <product_option>
+    <is_color_group><![CDATA[0]]></is_color_group>
+    <group_type><![CDATA[select]]></group_type>
+    <name>
+      <language id="{LANG_ID}"><![CDATA[{name}]]></language>
+    </name>
+    <public_name>
+      <language id="{LANG_ID}"><![CDATA[{name}]]></language>
+    </public_name>
+  </product_option>
+</prestashop>"""
+        try:
+            resp = requests.post(
+                f"{PRESTASHOP_URL}/product_options",
+                auth=AUTH, headers=HEADERS,
+                data=xml_data.encode('utf-8'), timeout=30,
+            )
+            if resp.status_code in [200, 201]:
+                root = ET.fromstring(resp.content)
+                id_elem = root.find('.//product_option/id')
+                if id_elem is not None:
+                    return int(id_elem.text)
+        except Exception as e:
+            _logger.error(f"[PS COMBO] Error creating attribute '{name}': {e}")
+        return None
+
+    def _create_ps_attribute_value_for_variant(self, name, ps_attr_id):
+        """Create a PS product_option_value and return its ID."""
+        xml_data = f"""<?xml version="1.0" encoding="UTF-8"?>
+<prestashop xmlns:xlink="http://www.w3.org/1999/xlink">
+  <product_option_value>
+    <id_attribute_group>{ps_attr_id}</id_attribute_group>
+    <color><![CDATA[]]></color>
+    <name>
+      <language id="{LANG_ID}"><![CDATA[{name}]]></language>
+    </name>
+  </product_option_value>
+</prestashop>"""
+        try:
+            resp = requests.post(
+                f"{PRESTASHOP_URL}/product_option_values",
+                auth=AUTH, headers=HEADERS,
+                data=xml_data.encode('utf-8'), timeout=30,
+            )
+            if resp.status_code in [200, 201]:
+                root = ET.fromstring(resp.content)
+                id_elem = root.find('.//product_option_value/id')
+                if id_elem is not None:
+                    return int(id_elem.text)
+        except Exception as e:
+            _logger.error(
+                f"[PS COMBO] Error creating attribute value '{name}': {e}"
+            )
+        return None
+
+    def action_delete_combination_prestashop(self):
+        """Delete selected variants from both PrestaShop and Odoo."""
+        from odoo.exceptions import UserError
+
+        if not self:
+            raise UserError("No variant selected.")
+
+        success_variants = []
+        failed_variants  = []
+
+        for variant in self:
+            variant_name = variant.display_name
+
+            if not variant.id_prestashop_variant:
+                _logger.warning(
+                    f"[PS COMBO] {variant_name} has no PS combination ID"
+                )
+                failed_variants.append(variant_name)
+                continue
+
+            try:
+                resp = requests.delete(
+                    f"{PRESTASHOP_URL}/combinations/"
+                    f"{variant.id_prestashop_variant}",
+                    auth=AUTH,
+                    timeout=60,
+                )
+                if resp.status_code in [200, 204, 404]:
+                    success_variants.append(variant_name)
+                    variant.unlink()
+                else:
+                    failed_variants.append(variant_name)
+                    _logger.error(
+                        f"[PS COMBO] Failed to delete combination "
+                        f"{variant.id_prestashop_variant}: "
+                        f"{resp.status_code} - {resp.text[:200]}"
+                    )
+            except Exception as e:
+                failed_variants.append(variant_name)
+                _logger.error(
+                    f"[PS COMBO] Exception deleting {variant_name}: {e}"
+                )
+
+        parts = []
+        if success_variants:
+            parts.append(
+                f"Deleted ({len(success_variants)}): "
+                f"{', '.join(success_variants[:5])}"
+            )
+        if failed_variants:
+            parts.append(
+                f"Failed ({len(failed_variants)}): "
+                f"{', '.join(failed_variants[:5])}"
+            )
+
+        return {
+            'type': 'ir.actions.client',
+            'tag': 'display_notification',
+            'params': {
+                'title': 'Deletion Summary',
+                'message': '\n'.join(parts),
+                'type': 'success' if not failed_variants else 'warning',
+                'sticky': False,
+            }
+        }
+
+    def action_export_variant_images_batch(self):
+        """Export variant images to PrestaShop in background queue jobs."""
+        from odoo.exceptions import UserError
+
+        if not self:
+            raise UserError("No variant selected.")
+
+        BATCH_SIZE = 20
+        variants_to_export = []
+
+        for variant in self:
+            if not variant.id_prestashop_variant:
+                _logger.warning(
+                    f"[PS IMG] Skipped {variant.display_name}: "
+                    f"no PrestaShop variant ID"
+                )
+                continue
+            if not variant.x_studio_image1:
+                _logger.warning(
+                    f"[PS IMG] Skipped {variant.display_name}: "
+                    f"no image URLs"
+                )
+                continue
+            variants_to_export.append(variant)
+
+        if not variants_to_export:
+            return {
+                'type': 'ir.actions.client',
+                'tag': 'display_notification',
+                'params': {
+                    'title': 'No Variants to Export',
+                    'message': 'No valid variant images found for export.',
+                    'type': 'warning',
+                    'sticky': False,
+                }
+            }
+
+        total_variants = len(variants_to_export)
+        total_batches  = (total_variants + BATCH_SIZE - 1) // BATCH_SIZE
+        _logger.info(
+            f"[PS IMG] Creating {total_batches} jobs "
+            f"for {total_variants} variants"
+        )
+
+        for i in range(0, total_variants, BATCH_SIZE):
+            batch     = variants_to_export[i:i + BATCH_SIZE]
+            batch_ids = [v.id for v in batch]
+            self.with_delay(
+                description=(
+                    f"Export PS Variant Images "
+                    f"(Batch {(i // BATCH_SIZE) + 1}/{total_batches})"
+                )
+            )._job_export_variant_images_batch(batch_ids)
+
+        return {
+            'type': 'ir.actions.client',
+            'tag': 'display_notification',
+            'params': {
+                'title': 'Export Started!',
+                'message': (
+                    f'{total_variants} variant(s) queued for image export '
+                    f'in {total_batches} batch(es).'
+                ),
+                'type': 'success',
+                'sticky': True,
+            }
+        }
+
+    def _job_export_variant_images_batch(self, variant_ids):
+        """Background job: export images for a batch of variants."""
+        variants = self.browse(variant_ids)
+        if not variants:
+            return
+        for variant in variants:
+            try:
+                self._export_single_variant_images(variant)
+            except Exception as e:
+                _logger.error(
+                    f"[PS IMG] Failed for {variant.display_name}: {str(e)}"
+                )
+        _logger.info(
+            f"[PS IMG] Batch completed for {len(variants)} variant(s)"
+        )
+
+    def _export_single_variant_images(self, variant):
+        """
+        Upload images from x_studio_image1 to PS for a single variant
+        and associate them with the combination.
+        Uses raw XML string to preserve xmlns:xlink namespace and avoid
+        wiping product_option_values on the combination PUT.
+        """
+        if not variant.id_prestashop_variant:
+            return
+        if not variant.product_tmpl_id.id_prestashop:
+            return
+        if not variant.x_studio_image1:
+            return
+
+        image_urls = [
+            url.strip()
+            for url in variant.x_studio_image1.split(';')
+            if url.strip()
+        ]
+        if not image_urls:
+            return
+
+        uploaded_image_ids = []
+
+        # ── Upload each image ─────────────────────────────────────────
+        for idx, image_url in enumerate(image_urls, 1):
+            try:
+                response = requests.get(image_url, timeout=30)
+                if response.status_code != 200:
+                    _logger.error(
+                        f"[PS IMG] {variant.display_name}: "
+                        f"failed to download {image_url}"
+                    )
+                    continue
+
+                files = {
+                    'image': (
+                        f'variant_{variant.id_prestashop_variant}_{idx}.jpg',
+                        response.content,
+                        'image/jpeg',
+                    )
+                }
+                upload_resp = requests.post(
+                    f"{PRESTASHOP_URL}/images/products/"
+                    f"{variant.product_tmpl_id.id_prestashop}",
+                    auth=AUTH,
+                    files=files,
+                    timeout=60,
+                )
+                if upload_resp.status_code in [200, 201]:
+                    root = ET.fromstring(upload_resp.content)
+                    img_id_elem = root.find('.//image/id')
+                    if img_id_elem is not None:
+                        uploaded_image_ids.append(int(img_id_elem.text))
+                        _logger.info(
+                            f"[PS IMG] Uploaded image {idx} for "
+                            f"{variant.display_name} "
+                            f"→ PS image ID {img_id_elem.text}"
+                        )
+                else:
+                    _logger.error(
+                        f"[PS IMG] Upload failed for "
+                        f"{variant.display_name}: "
+                        f"{upload_resp.status_code}"
+                    )
+            except Exception as e:
+                _logger.error(
+                    f"[PS IMG] Error uploading image {idx} for "
+                    f"{variant.display_name}: {str(e)}"
+                )
+
+        if not uploaded_image_ids:
+            return
+
+        # ── Associate images with combination (raw XML) ───────────────
+        try:
+            get_resp = requests.get(
+                f"{PRESTASHOP_URL}/combinations/"
+                f"{variant.id_prestashop_variant}",
+                auth=AUTH,
+                params={'display': 'full'},
+                timeout=30,
+            )
+            if get_resp.status_code != 200:
+                _logger.error(
+                    f"[PS IMG] GET combination failed for "
+                    f"{variant.display_name}: {get_resp.status_code}"
+                )
+                return
+
+            raw_xml = get_resp.content.decode('utf-8')
+
+            images_xml = '<images>' + ''.join(
+                f'<image><id><![CDATA[{img_id}]]></id></image>'
+                for img_id in uploaded_image_ids
+            ) + '</images>'
+
+            if '<images>' in raw_xml:
+                raw_xml = re.sub(
+                    r'<images>.*?</images>',
+                    images_xml,
+                    raw_xml,
+                    flags=re.DOTALL,
+                )
+            else:
+                raw_xml = raw_xml.replace(
+                    '</associations>',
+                    images_xml + '</associations>',
+                )
+
+            put_resp = requests.put(
+                f"{PRESTASHOP_URL}/combinations/"
+                f"{variant.id_prestashop_variant}",
+                auth=AUTH,
+                headers=HEADERS,
+                data=raw_xml.encode('utf-8'),
+                timeout=30,
+            )
+            if put_resp.status_code in [200, 201]:
+                _logger.info(
+                    f"[PS IMG] Images associated with combination "
+                    f"{variant.id_prestashop_variant} "
+                    f"for {variant.display_name}: {uploaded_image_ids}"
+                )
+            else:
+                _logger.error(
+                    f"[PS IMG] PUT combination failed for "
+                    f"{variant.display_name}: "
+                    f"{put_resp.status_code} - {put_resp.text[:200]}"
+                )
+        except Exception as e:
+            _logger.error(
+                f"[PS IMG] Failed to associate images for "
+                f"{variant.display_name}: {str(e)}"
+            )
 
 
 # ═════════════════════════════════════════════════════════════════════
@@ -348,13 +1459,24 @@ class PrestashopSync(models.TransientModel):
         Push Odoo product.category records that have no id_prestashop yet
         to PrestaShop via POST /categories.
         Processes parents before children (up to 20 passes).
+        Before creating, checks if a category with the same name+parent
+        already exists in PS to avoid duplicates.
         After creation, saves the new PS id back on the Odoo record.
         """
-        _logger.info("[Odoo→PS] Exporting new categories to PrestaShop...")
+        _logger.info("[Odoo->PS] Exporting new categories to PrestaShop...")
 
-        # Fetch the current PS category tree so we can resolve parent PS IDs
-        # (for categories whose Odoo parent already exists in PS)
-        ps_name_to_id = self._fetch_ps_category_name_map()
+        # Fetch full PS category tree: {ps_id: {name, id_parent}}
+        ps_categories = self._fetch_ps_category_full_map()
+
+        # Build name+parent lookup: {(name_lower, parent_ps_id): ps_id}
+        ps_name_parent_to_id = {}
+        for ps_id, info in ps_categories.items():
+            key = (info['name'].lower(), info['id_parent'])
+            ps_name_parent_to_id[key] = ps_id
+
+        # Also keep simple name map for parent resolution
+        ps_name_to_id = {info['name'].lower(): ps_id
+                         for ps_id, info in ps_categories.items()}
 
         # All Odoo categories without a PrestaShop ID yet
         cats_to_export = self.env['product.category'].search([
@@ -362,13 +1484,11 @@ class PrestashopSync(models.TransientModel):
         ])
 
         if not cats_to_export:
-            _logger.info("[Odoo→PS] No new categories to export.")
+            _logger.info("[Odoo->PS] No new categories to export.")
             return
 
-        _logger.info(f"[Odoo→PS] {len(cats_to_export)} categories to export.")
+        _logger.info(f"[Odoo->PS] {len(cats_to_export)} categories to export.")
 
-        # We may need multiple passes: a child can only be created after its
-        # parent has been pushed and has received a PS id.
         remaining = list(cats_to_export)
         for _pass in range(20):
             if not remaining:
@@ -378,18 +1498,36 @@ class PrestashopSync(models.TransientModel):
             for cat in remaining:
                 ps_parent_id = self._resolve_ps_parent_id(cat, ps_name_to_id)
                 if ps_parent_id is None:
-                    # Parent not yet in PS — retry later
                     next_remaining.append(cat)
                     continue
 
+                # ── Check if this category already exists in PS ────────────
+                # Match by name + parent to avoid duplicates
+                existing_ps_id = ps_name_parent_to_id.get(
+                    (cat.name.strip().lower(), ps_parent_id)
+                )
+                if existing_ps_id:
+                    # Already exists — just link it back to Odoo
+                    cat.write({'id_prestashop': existing_ps_id})
+                    ps_name_to_id[cat.name.lower()] = existing_ps_id
+                    result['categories_existing'] = result.get('categories_existing', 0) + 1
+                    _logger.info(
+                        f"[Odoo->PS] Category already in PS: '{cat.name}' "
+                        f"→ PS ID {existing_ps_id} (linked, not duplicated)"
+                    )
+                    progress = True
+                    continue
+
+                # ── Create in PS ───────────────────────────────────────────
                 new_ps_id = self._create_ps_category(cat.name, ps_parent_id)
                 if new_ps_id:
                     cat.write({'id_prestashop': new_ps_id})
-                    # Add to local map so children in the same run can find it
                     ps_name_to_id[cat.name.lower()] = new_ps_id
+                    ps_name_parent_to_id[(cat.name.strip().lower(), ps_parent_id)] = new_ps_id
                     result['categories_exported'] += 1
                     _logger.info(
-                        f"[Odoo→PS] Category exported: '{cat.name}' → PS ID {new_ps_id}"
+                        f"[Odoo->PS] Category exported: '{cat.name}' "
+                        f"→ PS ID {new_ps_id}"
                     )
                     progress = True
                 else:
@@ -399,18 +1537,17 @@ class PrestashopSync(models.TransientModel):
             remaining = next_remaining
             if not progress:
                 _logger.warning(
-                    f"[Odoo→PS] {len(remaining)} categories could not be exported "
-                    f"(parent missing in PS?)"
+                    f"[Odoo->PS] {len(remaining)} categories could not be exported"
                 )
                 result['errors'] += len(remaining)
                 break
 
-    def _fetch_ps_category_name_map(self):
+    def _fetch_ps_category_full_map(self):
         """
-        Return {name_lower: ps_id} for all existing PS categories.
-        Used to resolve parent IDs during export.
+        Return {ps_id: {name, id_parent}} for all existing PS categories.
+        Used to detect duplicates by name+parent before creating.
         """
-        name_map = {}
+        cat_map = {}
         try:
             resp = requests.get(
                 f"{PRESTASHOP_URL}/categories",
@@ -419,16 +1556,29 @@ class PrestashopSync(models.TransientModel):
                 timeout=60,
             )
             if resp.status_code != 200:
-                return name_map
+                return cat_map
             root = ET.fromstring(resp.content)
             for cat in root.findall(".//category"):
-                id_elem   = cat.find("id")
-                name_elem = cat.find(f".//name/language[@id='{LANG_ID}']")
+                id_elem     = cat.find("id")
+                parent_elem = cat.find("id_parent")
+                name_elem   = cat.find(f".//name/language[@id='{LANG_ID}']")
                 if id_elem is not None and name_elem is not None and name_elem.text:
-                    name_map[name_elem.text.strip().lower()] = int(id_elem.text)
+                    ps_id = int(id_elem.text)
+                    cat_map[ps_id] = {
+                        'name':      name_elem.text.strip(),
+                        'id_parent': int(parent_elem.text) if parent_elem is not None else 0,
+                    }
         except Exception as e:
-            _logger.error(f"[Odoo→PS] Error fetching PS category map: {e}")
-        return name_map
+            _logger.error(f"[Odoo->PS] Error fetching PS category map: {e}")
+        return cat_map
+
+    def _fetch_ps_category_name_map(self):
+        """
+        Return {name_lower: ps_id} for all existing PS categories.
+        Kept for compatibility with _resolve_ps_parent_id.
+        """
+        full_map = self._fetch_ps_category_full_map()
+        return {info['name'].lower(): ps_id for ps_id, info in full_map.items()}
 
     def _resolve_ps_parent_id(self, odoo_cat, ps_name_to_id):
         """
@@ -574,34 +1724,96 @@ class PrestashopSync(models.TransientModel):
 
         _logger.info(f"[Odoo->PS] {len(attrs_to_export)} attributes to export.")
 
+        # Fetch ALL existing PS attributes by name to avoid duplicates
+        ps_attr_name_to_id = {}  # {attr_name_lower: ps_attr_id}
+        ps_attr_values_map = {}  # {ps_attr_id: {value_name_lower: ps_value_id}}
+        try:
+            resp_opts = requests.get(
+                f"{PRESTASHOP_URL}/product_options",
+                auth=AUTH,
+                params={"display": "full", "limit": "10000"},
+                timeout=30,
+            )
+            if resp_opts.status_code == 200:
+                root_opts = ET.fromstring(resp_opts.content)
+                for opt in root_opts.findall(".//product_option"):
+                    o_id   = opt.find("id")
+                    o_name = opt.find(f".//name/language[@id='{LANG_ID}']")
+                    if o_id is not None and o_name is not None and o_name.text:
+                        ps_attr_name_to_id[o_name.text.strip().lower()] = int(o_id.text)
+        except Exception as e:
+            _logger.warning(f"[Odoo->PS] Could not prefetch attributes: {e}")
+
+        # Fetch ALL existing PS attribute values to avoid duplicates
+        try:
+            resp_vals = requests.get(
+                f"{PRESTASHOP_URL}/product_option_values",
+                auth=AUTH,
+                params={"display": "full", "limit": "10000"},
+                timeout=60,
+            )
+            if resp_vals.status_code == 200:
+                root_vals = ET.fromstring(resp_vals.content)
+                for v in root_vals.findall(".//product_option_value"):
+                    v_id   = v.find("id")
+                    v_grp  = v.find("id_attribute_group")
+                    v_name = v.find(f".//name/language[@id='{LANG_ID}']")
+                    if v_id is not None and v_grp is not None and v_name is not None and v_name.text:
+                        grp_id = int(v_grp.text)
+                        ps_attr_values_map.setdefault(grp_id, {})
+                        ps_attr_values_map[grp_id][v_name.text.strip().lower()] = int(v_id.text)
+        except Exception as e:
+            _logger.warning(f"[Odoo->PS] Could not prefetch attribute values: {e}")
+
         for attr in attrs_to_export:
-            new_ps_id = self._create_ps_attribute(attr.name)
-            if not new_ps_id:
-                result['errors'] += 1
-                continue
-
-            attr.write({'id_prestashop': new_ps_id})
-            result['attributes_exported'] += 1
-            _logger.info(
-                f"[Odoo→PS] Attribute exported: '{attr.name}' → PS ID {new_ps_id}"
-            )
-
-            # Export each value that has no PS ID yet
-            values_to_export = attr.value_ids.filtered(
-                lambda v: not v.id_prestashop
-            )
-            for val in values_to_export:
-                new_val_ps_id = self._create_ps_attribute_value(
-                    val.name, new_ps_id
+            # ── Check if attribute already exists in PS by name ───────────────
+            existing_ps_attr_id = ps_attr_name_to_id.get(attr.name.strip().lower())
+            if existing_ps_attr_id:
+                # Already exists — link it without creating a duplicate
+                attr.write({'id_prestashop': existing_ps_attr_id})
+                result['attributes_exported'] += 1
+                _logger.info(
+                    f"[Odoo->PS] Attribute already in PS: '{attr.name}' "
+                    f"-> PS ID {existing_ps_attr_id} (linked, not duplicated)"
                 )
+                new_ps_id = existing_ps_attr_id
+            else:
+                # Create new attribute in PS
+                new_ps_id = self._create_ps_attribute(attr.name)
+                if not new_ps_id:
+                    result['errors'] += 1
+                    continue
+                attr.write({'id_prestashop': new_ps_id})
+                ps_attr_name_to_id[attr.name.strip().lower()] = new_ps_id
+                result['attributes_exported'] += 1
+                _logger.info(
+                    f"[Odoo->PS] Attribute exported: '{attr.name}' -> PS ID {new_ps_id}"
+                )
+
+            # ── Export values — check existing before creating ────────────────
+            existing_ps_values = ps_attr_values_map.get(new_ps_id, {})
+            values_to_export = attr.value_ids.filtered(lambda v: not v.id_prestashop)
+            for val in values_to_export:
+                existing_val_id = existing_ps_values.get(val.name.strip().lower())
+                if existing_val_id:
+                    val.write({'id_prestashop': existing_val_id})
+                    result['values_exported'] += 1
+                    _logger.info(
+                        f"[Odoo->PS] Value already in PS: '{val.name}' "
+                        f"-> PS ID {existing_val_id} (linked)"
+                    )
+                    continue
+
+                new_val_ps_id = self._create_ps_attribute_value(val.name, new_ps_id)
                 if not new_val_ps_id:
                     result['errors'] += 1
                     continue
                 val.write({'id_prestashop': new_val_ps_id})
+                existing_ps_values[val.name.strip().lower()] = new_val_ps_id
                 result['values_exported'] += 1
                 _logger.info(
-                    f"[Odoo→PS] Value exported: '{val.name}' "
-                    f"(attr: '{attr.name}') → PS ID {new_val_ps_id}"
+                    f"[Odoo->PS] Value exported: '{val.name}' "
+                    f"(attr: '{attr.name}') -> PS ID {new_val_ps_id}"
                 )
 
     def _create_ps_attribute(self, name):

@@ -14,7 +14,7 @@
     'category': '',
     
     'depends': [
-        'base','product','stock','purchase','account','sale','Outletna',
+        'base','product','stock','purchase','account','sale',
         ],
 
     'data': [
@@ -29,8 +29,9 @@
         'views/prestashop_sync_views.xml',
         'views/product_views.xml',
         'views/product_filters.xml',
-        'views/stock_button.xml',
-        'views/button_product.xml',
+        #'views/stock_button.xml',
+        #'views/button_product.xml',
+        'views/product_product_prestashop.xml'
 
     ],
     'installable': True,
