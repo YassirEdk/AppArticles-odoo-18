@@ -93,6 +93,20 @@ class ProductTemplate(models.Model):
         if not self:
             raise UserError("No product selected.")
 
+        # ── Auto-export missing categories and attributes first ───────────────
+        result = {'categories_created': 0, 'attributes_created': 0,
+                  'values_created': 0, 'errors': 0}
+        sync = self.env['prestashop.sync'].create({})
+        sync._export_categories(result)
+        sync._export_attributes(result)
+        _logger.info(
+            f"[PS EXPORT] Pre-export sync: "
+            f"{result['categories_created']} categories, "
+            f"{result['attributes_created']} attributes, "
+            f"{result['values_created']} values exported to PS"
+        )
+        # ─────────────────────────────────────────────────────────────────────
+
         BATCH_SIZE = 30
         products_to_export = []
         skipped_count = 0
@@ -730,6 +744,20 @@ class ProductProduct(models.Model):
         if not self:
             raise UserError("No variant selected.")
 
+        # ── Auto-export missing categories and attributes first ───────────────
+        result = {'categories_created': 0, 'attributes_created': 0,
+                  'values_created': 0, 'errors': 0}
+        sync = self.env['prestashop.sync'].create({})
+        sync._export_categories(result)
+        sync._export_attributes(result)
+        _logger.info(
+            f"[PS COMBO] Pre-export sync: "
+            f"{result['categories_created']} categories, "
+            f"{result['attributes_created']} attributes, "
+            f"{result['values_created']} values exported to PS"
+        )
+        # ─────────────────────────────────────────────────────────────────────
+
         BATCH_SIZE = 30
         variants_to_export = []
         skipped_count = 0
@@ -820,6 +848,16 @@ class ProductProduct(models.Model):
 
         for variant in variants:
             try:
+                # ── Guard: parent product must be in PS first ─────────────
+                if not variant.product_tmpl_id.id_prestashop:
+                    _logger.warning(
+                        f"[PS COMBO] Skipped {variant.display_name}: "
+                        f"parent product '{variant.product_tmpl_id.name}' "
+                        f"not yet exported to PrestaShop"
+                    )
+                    failed_count += 1
+                    continue
+
                 # ── Ensure PS attributes exist ────────────────────────────
                 option_value_ids = []
                 skip = False
@@ -923,15 +961,17 @@ class ProductProduct(models.Model):
                             )
                             if resp_fix.status_code == 200:
                                 root_fix = ET.fromstring(resp_fix.content)
-                                for se in root_fix.findall(".//stock_available"):
-                                    sid_elem = se.find("id")
-                                    if sid_elem is None:
-                                        continue
-                                    sid = sid_elem.text
-                                    def _t(e, tag, d="0"):
-                                        el = e.find(tag)
-                                        return (el.text or d) if el is not None else d
-                                    fix_xml = f"""<?xml version="1.0" encoding="UTF-8"?>
+                                stock_records = root_fix.findall(".//stock_available")
+                                if stock_records:
+                                    for se in stock_records:
+                                        sid_elem = se.find("id")
+                                        if sid_elem is None:
+                                            continue
+                                        sid = sid_elem.text
+                                        def _t(e, tag, d="0"):
+                                            el = e.find(tag)
+                                            return (el.text or d) if el is not None else d
+                                        fix_xml = f"""<?xml version="1.0" encoding="UTF-8"?>
 <prestashop xmlns:xlink="http://www.w3.org/1999/xlink">
   <stock_available>
     <id>{sid}</id>
@@ -944,24 +984,56 @@ class ProductProduct(models.Model):
     <out_of_stock>{_t(se, 'out_of_stock', '2')}</out_of_stock>
   </stock_available>
 </prestashop>"""
-                                    fix_resp = requests.put(
-                                        f"{PRESTASHOP_URL}/stock_availables/{sid}",
+                                        fix_resp = requests.put(
+                                            f"{PRESTASHOP_URL}/stock_availables/{sid}",
+                                            auth=AUTH,
+                                            headers=HEADERS,
+                                            data=fix_xml.encode('utf-8'),
+                                            timeout=30,
+                                        )
+                                        if fix_resp.status_code in [200, 201]:
+                                            _logger.info(
+                                                f"[PS COMBO] Fixed id_shop=1 for "
+                                                f"stock_available/{sid} "
+                                                f"(combination {ps_combo_id})"
+                                            )
+                                        else:
+                                            _logger.warning(
+                                                f"[PS COMBO] Could not fix id_shop "
+                                                f"for stock_available/{sid}: "
+                                                f"{fix_resp.text[:200]}"
+                                            )
+                                else:
+                                    # PrestaShop did not automatically create a stock_available record for this combination.
+                                    create_xml = f"""<?xml version=\"1.0\" encoding=\"UTF-8\"?>
+<prestashop xmlns:xlink=\"http://www.w3.org/1999/xlink\">
+  <stock_available>
+    <id_product>{variant.product_tmpl_id.id_prestashop}</id_product>
+    <id_product_attribute>{ps_combo_id}</id_product_attribute>
+    <id_shop>1</id_shop>
+    <id_warehouse>0</id_warehouse>
+    <quantity>{int(variant.qty_available)}</quantity>
+    <depends_on_stock>0</depends_on_stock>
+    <out_of_stock>2</out_of_stock>
+  </stock_available>
+</prestashop>"""
+                                    create_resp = requests.post(
+                                        f"{PRESTASHOP_URL}/stock_availables",
                                         auth=AUTH,
                                         headers=HEADERS,
-                                        data=fix_xml.encode('utf-8'),
+                                        data=create_xml.encode('utf-8'),
                                         timeout=30,
                                     )
-                                    if fix_resp.status_code in [200, 201]:
+                                    if create_resp.status_code in [200, 201]:
                                         _logger.info(
-                                            f"[PS COMBO] Fixed id_shop=1 for "
-                                            f"stock_available/{sid} "
-                                            f"(combination {ps_combo_id})"
+                                            f"[PS COMBO] Created stock_available for "
+                                            f"combination {ps_combo_id} with qty={int(variant.qty_available)}"
                                         )
                                     else:
                                         _logger.warning(
-                                            f"[PS COMBO] Could not fix id_shop "
-                                            f"for stock_available/{sid}: "
-                                            f"{fix_resp.text[:200]}"
+                                            f"[PS COMBO] Could not create stock_available "
+                                            f"for combination {ps_combo_id}: "
+                                            f"{create_resp.status_code} - {create_resp.text[:200]}"
                                         )
                         except Exception as fix_err:
                             _logger.warning(
@@ -1236,10 +1308,28 @@ class ProductProduct(models.Model):
                     )
                     continue
 
+                # Convert to JPEG if format is not supported by PS (e.g. AVIF)
+                image_data = response.content
+                try:
+                    import io
+                    import pillow_avif  # noqa: registers AVIF support in Pillow
+                    from PIL import Image as PilImage
+                    img = PilImage.open(io.BytesIO(image_data))
+                    if img.format not in ('JPEG', 'PNG', 'GIF', 'WEBP', None):
+                        buf = io.BytesIO()
+                        img.convert('RGB').save(buf, format='JPEG', quality=85)
+                        image_data = buf.getvalue()
+                        _logger.info(
+                            f"[PS IMG] Converted {img.format} → JPEG for "
+                            f"{variant.display_name}"
+                        )
+                except Exception:
+                    pass  # use raw bytes if conversion fails
+
                 files = {
                     'image': (
                         f'variant_{variant.id_prestashop_variant}_{idx}.jpg',
-                        response.content,
+                        image_data,
                         'image/jpeg',
                     )
                 }
@@ -1264,7 +1354,7 @@ class ProductProduct(models.Model):
                     _logger.error(
                         f"[PS IMG] Upload failed for "
                         f"{variant.display_name}: "
-                        f"{upload_resp.status_code}"
+                        f"{upload_resp.status_code} - {upload_resp.text[:200]}"
                     )
             except Exception as e:
                 _logger.error(

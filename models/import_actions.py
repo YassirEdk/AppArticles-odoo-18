@@ -204,230 +204,201 @@ class ImportArticle(models.TransientModel):
         for record in records:
             if record.is_validate:
                 continue
+            name = record.nom  # Capture name to avoid DB access in exception handler
             try:
-                with self.env.cr.savepoint():
+                # Category
+                category = self.env['product.category'].search([('complete_name', '=', record.categorie_nom_complet.strip())], limit=1)
+                if not category:
+                    errors.append(f"[{record.nom}] Catégorie introuvable : '{record.categorie_nom_complet}'")
+                    continue
 
-                    # Category
-                    def find_category_by_path(path):
-                        if not path:
-                            return False
-                        segments = [s.strip() for s in path.split('/') if s.strip()]
-                        if not segments:
-                            return False
-                        category = self.env['product.category'].search(
-                            [('complete_name', '=', path.strip())], limit=1)
-                        if category:
-                            return category
-                        for cat in self.env['product.category'].search([('name', '=', segments[-1])]):
-                            if (cat.complete_name or '').endswith(' / ' + path.strip()):
-                                return cat
-                        for first in self.env['product.category'].search([('name', '=', segments[0])]):
-                            parent_id = first.id
-                            category  = first
-                            found     = True
-                            for segment in segments[1:]:
-                                category = self.env['product.category'].search([
-                                    ('name', '=', segment), ('parent_id', '=', parent_id)], limit=1)
-                                if not category:
-                                    found = False
-                                    break
-                                parent_id = category.id
-                            if found and category:
-                                return category
-                        return False
-
-                    category = find_category_by_path(record.categorie_nom_complet)
-                    if not category:
-                        errors.append(f"[{record.nom}] Catégorie introuvable : '{record.categorie_nom_complet}'")
+                # Tax
+                tax_name = False
+                if record.tva:
+                    tax_name = self.env['account.tax'].search([('amount', '=', record.tva)], limit=1)
+                    if not tax_name:
+                        errors.append(f"[{record.nom}] Taxe introuvable : {record.tva}%")
                         continue
 
-                    # Tax
-                    tax_name = False
-                    if record.tva:
-                        tax_name = self.env['account.tax'].search([('amount', '=', record.tva)], limit=1)
-                        if not tax_name:
-                            errors.append(f"[{record.nom}] Taxe introuvable : {record.tva}%")
+                # Barcode duplicate check
+                if record.barcode:
+                    existing_barcode = self.env['product.product'].search([
+                        ('default_code', '=', record.barcode.strip())], limit=1)
+                    if existing_barcode:
+                        same_by_item_id = (record.x_studio_item_id and
+                            existing_barcode.product_tmpl_id.x_studio_item_id == record.x_studio_item_id.strip())
+                        same_by_name = (
+                            existing_barcode.product_tmpl_id.name == record.nom and
+                            existing_barcode.product_tmpl_id.categ_id.id == category.id)
+                        if same_by_item_id or same_by_name:
+                            record.write({'is_product': True, 'is_barcode': True,
+                                'date_creation': fields.Datetime.now(), 'is_validate': True})
+                            success_count += 1
+                            continue
+                        else:
+                            errors.append(f"[{record.nom}] Code-barres '{record.barcode}' "
+                                f"déjà utilisé par '{existing_barcode.display_name}'.")
                             continue
 
-                    # Barcode duplicate check
-                    if record.barcode:
-                        existing_barcode = self.env['product.product'].search([
-                            ('default_code', '=', record.barcode.strip())], limit=1)
-                        if existing_barcode:
-                            same_by_item_id = (record.x_studio_item_id and
-                                existing_barcode.product_tmpl_id.x_studio_item_id == record.x_studio_item_id.strip())
-                            same_by_name = (
-                                existing_barcode.product_tmpl_id.name == record.nom and
-                                existing_barcode.product_tmpl_id.categ_id.id == category.id)
-                            if same_by_item_id or same_by_name:
-                                record.write({'is_product': True, 'is_barcode': True,
-                                    'date_creation': fields.Datetime.now(), 'is_validate': True})
-                                success_count += 1
-                                continue
-                            else:
-                                errors.append(f"[{record.nom}] Code-barres '{record.barcode}' "
-                                    f"déjà utilisé par '{existing_barcode.display_name}'.")
-                                continue
+                # Attributes
+                def get_or_create_attribute(name):
+                    attr = self.env['product.attribute'].search([('name', '=', name)], limit=1)
+                    if not attr:
+                        attr = self.env['product.attribute'].create({'name': name})
+                    return attr
 
-                    # Attributes
-                    def get_or_create_attribute(name):
-                        attr = self.env['product.attribute'].search([('name', '=', name)], limit=1)
-                        if not attr:
-                            attr = self.env['product.attribute'].create({'name': name})
-                        return attr
+                def get_or_create_attribute_value(attribute, value):
+                    if not value:
+                        return False
+                    str_value = str(value).strip()
+                    val = self.env['product.attribute.value'].search([
+                        ('name', '=', str_value), ('attribute_id', '=', attribute.id)], limit=1)
+                    if not val:
+                        val = self.env['product.attribute.value'].create(
+                            {'name': str_value, 'attribute_id': attribute.id})
+                    return val
 
-                    def get_or_create_attribute_value(attribute, value):
-                        if not value:
-                            return False
-                        str_value = str(value).strip()
-                        val = self.env['product.attribute.value'].search([
-                            ('name', '=', str_value), ('attribute_id', '=', attribute.id)], limit=1)
-                        if not val:
-                            val = self.env['product.attribute.value'].create(
-                                {'name': str_value, 'attribute_id': attribute.id})
-                        return val
+                couleur_attribute = get_or_create_attribute('Color')
+                size_attribute    = get_or_create_attribute('Size')
+                couleur_value     = get_or_create_attribute_value(couleur_attribute, record.couleur)
+                size_value        = get_or_create_attribute_value(size_attribute, record.taille)
+                has_variants      = bool(couleur_value or size_value)
 
-                    couleur_attribute = get_or_create_attribute('Color')
-                    size_attribute    = get_or_create_attribute('Size')
-                    couleur_value     = get_or_create_attribute_value(couleur_attribute, record.couleur)
-                    size_value        = get_or_create_attribute_value(size_attribute, record.taille)
-                    has_variants      = bool(couleur_value or size_value)
+                # Find or create template
+                # PRIMARY KEY: x_studio_item_id groups all variants under same template
+                existing_template = False
+                if record.x_studio_item_id:
+                    existing_template = self.env['product.template'].search([
+                        ('x_studio_item_id', '=', record.x_studio_item_id.strip())], limit=1)
+                if not existing_template:
+                    existing_template = self.env['product.template'].search([
+                        ('name', '=', record.nom), ('categ_id', '=', category.id)], limit=1)
 
-                    # Find or create template
-                    # PRIMARY KEY: x_studio_item_id groups all variants under same template
-                    existing_template = False
-                    if record.x_studio_item_id:
-                        existing_template = self.env['product.template'].search([
-                            ('x_studio_item_id', '=', record.x_studio_item_id.strip())], limit=1)
-                    if not existing_template:
-                        existing_template = self.env['product.template'].search([
-                            ('name', '=', record.nom), ('categ_id', '=', category.id)], limit=1)
-
-                    if not existing_template:
-                        template_vals = {
-                            'name':                  record.nom,
-                            'detailed_type':         'product',
-                            'categ_id':              category.id,
-                            'expense_policy':        'cost',
-                            'list_price':            record.sales_price or 0,
-                            'standard_price':        record.prix_achat  or 0,
-                            'taxes_id':              [(6, 0, [tax_name.id])] if tax_name else [(6, 0, [])],
-                            'x_studio_item_id':      record.x_studio_item_id      or '',
-                            'x_studio_marque':       record.x_studio_marque       or '',
-                            'x_studio_hs_code':      record.x_studio_hs_code      or '',
-                            'x_studio_origine_pays': record.x_studio_origine_pays or '',
-                            'x_studio_composition':  record.x_studio_composition  or '',
-                        }
-                        attr_line_vals = []
-                        if couleur_value:
-                            attr_line_vals.append((0, 0, {'attribute_id': couleur_attribute.id, 'value_ids': [(4, couleur_value.id)]}))
-                        if size_value:
-                            attr_line_vals.append((0, 0, {'attribute_id': size_attribute.id, 'value_ids': [(4, size_value.id)]}))
-                        if attr_line_vals:
-                            template_vals['attribute_line_ids'] = attr_line_vals
-                        existing_template = self.env['product.template'].create(template_vals)
-                    else:
-                        # Update missing fields only
-                        update_vals = {}
-                        for f in ['x_studio_item_id', 'x_studio_marque', 'x_studio_hs_code',
-                                  'x_studio_origine_pays', 'x_studio_composition']:
-                            if getattr(record, f, None) and not getattr(existing_template, f, None):
-                                update_vals[f] = getattr(record, f)
-                        if update_vals:
-                            existing_template.write(update_vals)
-
-                        # Add Color value if not already on template
-                        if couleur_value:
-                            line = self.env['product.template.attribute.line'].search([
-                                ('product_tmpl_id', '=', existing_template.id),
-                                ('attribute_id', '=', couleur_attribute.id)], limit=1)
-                            if line:
-                                if couleur_value.id not in line.value_ids.ids:
-                                    line.write({'value_ids': [(4, couleur_value.id)]})
-                            else:
-                                self.env['product.template.attribute.line'].create({
-                                    'product_tmpl_id': existing_template.id,
-                                    'attribute_id': couleur_attribute.id,
-                                    'value_ids': [(4, couleur_value.id)]})
-
-                        # Add Size value if not already on template
-                        if size_value:
-                            line = self.env['product.template.attribute.line'].search([
-                                ('product_tmpl_id', '=', existing_template.id),
-                                ('attribute_id', '=', size_attribute.id)], limit=1)
-                            if line:
-                                if size_value.id not in line.value_ids.ids:
-                                    line.write({'value_ids': [(4, size_value.id)]})
-                            else:
-                                self.env['product.template.attribute.line'].create({
-                                    'product_tmpl_id': existing_template.id,
-                                    'attribute_id': size_attribute.id,
-                                    'value_ids': [(4, size_value.id)]})
-
-                    # Track for cleanup
-                    key = (record.x_studio_item_id or '').strip() or record.nom
-                    touched_templates[existing_template.id] = key
-
-                    # Find variant by color + size
-                    variant      = False
-                    target_color = str(record.couleur).strip() if record.couleur else None
-                    target_size  = str(record.taille).strip()  if record.taille  else None
-
-                    if has_variants:
-                        for v in existing_template.product_variant_ids:
-                            ptav       = v.product_template_attribute_value_ids
-                            color_vals = ptav.filtered(lambda p: p.attribute_id.id == couleur_attribute.id).mapped('product_attribute_value_id.name')
-                            size_vals  = ptav.filtered(lambda p: p.attribute_id.id == size_attribute.id).mapped('product_attribute_value_id.name')
-                            match_col  = not target_color or target_color in color_vals
-                            match_siz  = not target_size  or target_size  in size_vals
-                            if match_col and match_siz:
-                                variant = v
-                                break
-                        if not variant:
-                            errors.append(f"[{record.nom}] Variante introuvable pour "
-                                f"couleur='{target_color}' taille='{target_size}'.")
-                            continue
-                    else:
-                        variant = existing_template.product_variant_id
-                        if not variant:
-                            errors.append(f"[{record.nom}] Aucune variante trouvée.")
-                            continue
-
-                    # Update variant
-                    variant_vals = {
-                        'default_code':   record.barcode,
-                        'barcode':        record.barcode,
-                        'standard_price': record.prix_achat or 0,
-                        'weight':         record.poids_net  or 0,
+                if not existing_template:
+                    template_vals = {
+                        'name':                  record.nom,
+                        'detailed_type':         'product',
+                        'categ_id':              category.id,
+                        'expense_policy':        'cost',
+                        'list_price':            record.sales_price or 0,
+                        'standard_price':        record.prix_achat  or 0,
+                        'taxes_id':              [(6, 0, [tax_name.id])] if tax_name else [(6, 0, [])],
+                        'x_studio_item_id':      record.x_studio_item_id      or '',
+                        'x_studio_marque':       record.x_studio_marque       or '',
+                        'x_studio_hs_code':      record.x_studio_hs_code      or '',
+                        'x_studio_origine_pays': record.x_studio_origine_pays or '',
+                        'x_studio_composition':  record.x_studio_composition  or '',
                     }
-                    if record.x_studio_image1:
-                        urls = self._parse_image_urls(record.x_studio_image1)
-                        if urls:
-                            variant_vals['x_studio_image1'] = ';'.join(urls)
-                    variant.write(variant_vals)
+                    attr_line_vals = []
+                    if couleur_value:
+                        attr_line_vals.append((0, 0, {'attribute_id': couleur_attribute.id, 'value_ids': [(4, couleur_value.id)]}))
+                    if size_value:
+                        attr_line_vals.append((0, 0, {'attribute_id': size_attribute.id, 'value_ids': [(4, size_value.id)]}))
+                    if attr_line_vals:
+                        template_vals['attribute_line_ids'] = attr_line_vals
+                    existing_template = self.env['product.template'].sudo().create(template_vals)
+                else:
+                    # Update missing fields only
+                    update_vals = {}
+                    for f in ['x_studio_item_id', 'x_studio_marque', 'x_studio_hs_code',
+                              'x_studio_origine_pays', 'x_studio_composition']:
+                        if getattr(record, f, None) and not getattr(existing_template, f, None):
+                            update_vals[f] = getattr(record, f)
+                    if update_vals:
+                        existing_template.sudo().write(update_vals)
 
-                    # Images on template (simple products only)
-                    if not has_variants and record.x_studio_image1:
-                        urls = self._parse_image_urls(record.x_studio_image1)
-                        if urls:
-                            cleaned = "\n".join(urls)
-                            if record.x_studio_image1 != cleaned:
-                                record.write({'x_studio_image1': cleaned})
-                            if not existing_template.image_1920:
-                                image_data = self._url_to_b64(urls[0])
-                                if image_data:
-                                    existing_template.write({'image_1920': image_data})
+                    # Add Color value if not already on template
+                    if couleur_value:
+                        line = self.env['product.template.attribute.line'].search([
+                            ('product_tmpl_id', '=', existing_template.id),
+                            ('attribute_id', '=', couleur_attribute.id)], limit=1)
+                        if line:
+                            if couleur_value.id not in line.value_ids.ids:
+                                line.sudo().write({'value_ids': [(4, couleur_value.id)]})
+                        else:
+                            self.env['product.template.attribute.line'].sudo().create({
+                                'product_tmpl_id': existing_template.id,
+                                'attribute_id': couleur_attribute.id,
+                                'value_ids': [(4, couleur_value.id)]})
 
-                    record.write({
-                        'is_product': True, 'is_barcode': True,
-                        'date_creation': fields.Datetime.now(),
-                        'is_validate': True,
-                        'sequence': self._get_next_article_sequence(),
-                    })
-                    success_count += 1
+                    # Add Size value if not already on template
+                    if size_value:
+                        line = self.env['product.template.attribute.line'].search([
+                            ('product_tmpl_id', '=', existing_template.id),
+                            ('attribute_id', '=', size_attribute.id)], limit=1)
+                        if line:
+                            if size_value.id not in line.value_ids.ids:
+                                line.sudo().write({'value_ids': [(4, size_value.id)]})
+                        else:
+                            self.env['product.template.attribute.line'].sudo().create({
+                                'product_tmpl_id': existing_template.id,
+                                'attribute_id': size_attribute.id,
+                                'value_ids': [(4, size_value.id)]})
+
+                # Track for cleanup
+                key = (record.x_studio_item_id or '').strip() or record.nom
+                touched_templates[existing_template.id] = key
+
+                # Find variant by color + size
+                variant      = False
+                target_color = str(record.couleur).strip() if record.couleur else None
+                target_size  = str(record.taille).strip()  if record.taille  else None
+
+                if has_variants:
+                    for v in existing_template.product_variant_ids:
+                        ptav       = v.product_template_attribute_value_ids
+                        color_vals = ptav.filtered(lambda p: p.attribute_id.id == couleur_attribute.id).mapped('product_attribute_value_id.name')
+                        size_vals  = ptav.filtered(lambda p: p.attribute_id.id == size_attribute.id).mapped('product_attribute_value_id.name')
+                        match_col  = not target_color or target_color in color_vals
+                        match_siz  = not target_size  or target_size  in size_vals
+                        if match_col and match_siz:
+                            variant = v
+                            break
+                    if not variant:
+                        errors.append(f"[{record.nom}] Variante introuvable pour "
+                            f"couleur='{target_color}' taille='{target_size}'.")
+                        continue
+                else:
+                    variant = existing_template.product_variant_id
+                    if not variant:
+                        errors.append(f"[{record.nom}] Aucune variante trouvée.")
+                        continue
+
+                # Update variant
+                variant_vals = {
+                    'default_code':   record.barcode,
+                    'barcode':        record.barcode,
+                    'standard_price': record.prix_achat or 0,
+                    'weight':         record.poids_net  or 0,
+                }
+                if record.x_studio_image1:
+                    urls = self._parse_image_urls(record.x_studio_image1)
+                    if urls:
+                        variant_vals['x_studio_image1'] = ';'.join(urls)
+                variant.sudo().write(variant_vals)
+
+                # Images on template (simple products only)
+                if not has_variants and record.x_studio_image1:
+                    urls = self._parse_image_urls(record.x_studio_image1)
+                    if urls:
+                        cleaned = "\n".join(urls)
+                        if record.x_studio_image1 != cleaned:
+                            record.write({'x_studio_image1': cleaned})
+                        if not existing_template.image_1920:
+                            image_data = self._url_to_b64(urls[0])
+                            if image_data:
+                                existing_template.sudo().write({'image_1920': image_data})
+
+                record.write({
+                    'is_product': True, 'is_barcode': True,
+                    'date_creation': fields.Datetime.now(),
+                    'is_validate': True,
+                    'sequence': self._get_next_article_sequence(),
+                })
+                success_count += 1
 
             except Exception as e:
-                errors.append(f"[{record.nom}] Erreur inattendue : {str(e)}")
+                errors.append(f"[{name}] Erreur inattendue : {str(e)}")
                 continue
 
         # ── Post-import cleanup: delete auto-generated variants ──────────────
@@ -439,7 +410,7 @@ class ImportArticle(models.TransientModel):
                 for variant in list(tmpl.product_variant_ids):
                     if not variant.default_code:
                         try:
-                            variant.unlink()
+                            variant.sudo().unlink()
                         except Exception:
                             pass  # skip if linked to orders/stock
             except Exception:
@@ -594,6 +565,14 @@ class ImportFacture(models.TransientModel):
                         if not partner:
                             partner = self.env['res.partner'].create(
                                 {'name': record.fournisseur_fact, 'supplier_rank': 1})
+                    else:
+                        # Create a default supplier when fournisseur_fact is empty
+                        default_supplier_name = "Fournisseur Inconnu"
+                        partner = self.env['res.partner'].search(
+                            [('name', '=', default_supplier_name)], limit=1)
+                        if not partner:
+                            partner = self.env['res.partner'].create(
+                                {'name': default_supplier_name, 'supplier_rank': 1})
                     currency = False
                     if record.currency:
                         currency = self.env['res.currency'].search([

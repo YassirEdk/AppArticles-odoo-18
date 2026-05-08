@@ -25,10 +25,10 @@
         <field name="arch" type="xml">
             <xpath expr="//filter[@name='filter_to_sell']" position="after">
                 <separator/>
-                <filter string="Unexported to Presta" name="unexported" 
-                        domain="['|', ('id_prestashop', '=', 0), ('id_prestashop', '=', False)]"/>
-                <filter string="Exported to Presta" name="exported" 
-                        domain="[('id_prestashop', '>', 0)]"/>
+                <filter string="Unexported to Presta" name="unexported"
+                        domain="['|', ('id_prestashop_variant', '=', 0), ('id_prestashop_variant', '=', False)]"/>
+                <filter string="Exported to Presta" name="exported"
+                        domain="[('id_prestashop_variant', '>', 0)]"/>
             </xpath>
         </field>
     </record>
