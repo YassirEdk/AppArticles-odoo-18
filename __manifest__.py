@@ -14,7 +14,7 @@
     'category': '',
     
     'depends': [
-        'base','product','stock','purchase','account','sale',
+        'base','product','stock','purchase','account','sale','queue_job',
         ],
 
     'data': [

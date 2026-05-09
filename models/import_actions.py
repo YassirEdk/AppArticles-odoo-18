@@ -4,7 +4,21 @@ import datetime
 import base64
 import re
 import requests
+import logging
+import json
+import uuid as _uuid
 
+_logger = logging.getLogger(__name__)
+
+ARTICLE_BATCH_SIZE  = 30
+CATEGORIE_BATCH_SIZE = 50
+FACTURE_BATCH_SIZE  = 50
+TRANSFER_BATCH_SIZE = 50
+
+
+# ══════════════════════════════════════════════════════════════════════════════
+# Shared mixin
+# ══════════════════════════════════════════════════════════════════════════════
 
 class ImportMixin(models.AbstractModel):
     _name        = 'import.mixin'
@@ -89,6 +103,247 @@ class ImportMixin(models.AbstractModel):
                 pt.write(vals)
 
 
+# ══════════════════════════════════════════════════════════════════════════════
+# Helper: queue dispatch functions
+# ══════════════════════════════════════════════════════════════════════════════
+
+def _normalize_cat_path(path):
+    """Normalize a category path: trim spaces and ensure ' / ' as separator."""
+    return ' / '.join(p.strip() for p in path.split('/') if p.strip())
+
+
+def _find_category(env, raw_path):
+    """
+    Find a product.category by its full path, tolerating common mismatches:
+      - extra/missing spaces around '/'
+      - missing or present root 'All' prefix
+      - case differences
+    Returns the category record or False.
+    """
+    if not raw_path:
+        return False
+
+    normalized = _normalize_cat_path(raw_path)
+
+    # 1. Exact match as stored in the record
+    cat = env['product.category'].search([('complete_name', '=', normalized)], limit=1)
+    if cat:
+        return cat
+
+    # 2. Odoo prepends the root name (usually "All") — try with it
+    cat = env['product.category'].search([('complete_name', '=', f'All / {normalized}')], limit=1)
+    if cat:
+        return cat
+
+    # 3. Record already has "All / " prefix — try without it
+    if normalized.lower().startswith('all / '):
+        cat = env['product.category'].search(
+            [('complete_name', '=', normalized[6:])], limit=1)
+        if cat:
+            return cat
+
+    # 4. Case-insensitive fallback (guards against capitalisation differences)
+    candidates = env['product.category'].search(
+        [('complete_name', 'ilike', normalized.split('/')[-1].strip())],
+    )
+    for candidate in candidates:
+        if _normalize_cat_path(candidate.complete_name).lower() == normalized.lower():
+            return candidate
+        if _normalize_cat_path(candidate.complete_name).lower() == f'all / {normalized}'.lower():
+            return candidate
+
+    return False
+
+
+def _dispatch_jobs(env, model_name, record_ids, batch_size, job_method, label):
+    total       = len(record_ids)
+    batches     = (total + batch_size - 1) // batch_size
+    tracker_key = _create_tracker(env, label, batches)
+    for i in range(0, total, batch_size):
+        batch_ids = record_ids[i:i + batch_size]
+        batch_num = (i // batch_size) + 1
+        getattr(
+            env[model_name].browse(batch_ids).with_delay(
+                description=f"{label} (Batch {batch_num}/{batches})"
+            ),
+            job_method
+        )(tracker_key)
+    _logger.info(f"[{label}] {batches} batch(es) queued for {total} records (tracker={tracker_key}).")
+    return batches
+
+
+def _queued_notification(total, batches):
+    return {
+        'type': 'ir.actions.client',
+        'tag':  'display_notification',
+        'params': {
+            'title':   'Import démarré !',
+            'message': (
+                f'{total} enregistrement(s) en attente dans {batches} job(s). '
+                f'Vérifiez Queue Jobs pour le suivi.'
+            ),
+            'type':   'success',
+            'sticky': True,
+        }
+    }
+
+
+def _error_notification(message):
+    return {
+        'type': 'ir.actions.client',
+        'tag':  'display_notification',
+        'params': {
+            'title':   'Erreur',
+            'message': message,
+            'type':    'danger',
+            'sticky':  True,
+        }
+    }
+
+
+def _bus_notify(registry, partner_id, title, message, notif_type='danger', sticky=True):
+    """Send a bus.bus notification in its own cursor so it survives any rollback."""
+    try:
+        with registry.cursor() as cr2:
+            from odoo import api, SUPERUSER_ID
+            env2 = api.Environment(cr2, SUPERUSER_ID, {})
+            partner = env2['res.partner'].browse(partner_id)
+            env2['bus.bus']._sendone(
+                partner,
+                'simple_notification',
+                {'title': title, 'message': message, 'type': notif_type, 'sticky': sticky},
+            )
+            cr2.commit()
+    except Exception:
+        _logger.exception("[_bus_notify] Could not send bus notification")
+
+
+# ── Batch completion tracker ──────────────────────────────────────────────────
+
+def _create_tracker(env, label, total_batches):
+    """Store a batch progress counter in ir.config_parameter. Returns the unique key."""
+    key = f"import.batch.{_uuid.uuid4().hex}"
+    data = {
+        'label':      label,
+        'total':      total_batches,
+        'done':       0,
+        'failed':     0,
+        'notified':   False,
+        'partner_id': env.user.partner_id.id,
+    }
+    env['ir.config_parameter'].sudo().set_param(key, json.dumps(data))
+    return key
+
+
+def _tracker_increment(cr, key, success):
+    """Atomically increment done/failed counter. Returns data dict after update, or None."""
+    cr.execute(
+        "SELECT id, value FROM ir_config_parameter WHERE key = %s FOR UPDATE",
+        [key],
+    )
+    row = cr.fetchone()
+    if not row:
+        return None
+    param_id, value_json = row
+    data = json.loads(value_json)
+    if success:
+        data['done'] += 1
+    else:
+        data['failed'] += 1
+    cr.execute(
+        "UPDATE ir_config_parameter SET value = %s WHERE id = %s",
+        [json.dumps(data), param_id],
+    )
+    return data, param_id
+
+
+def _maybe_cleanup_tracker(cr, param_id, data):
+    """Delete the tracker row if all batches have finished."""
+    if data['done'] + data['failed'] >= data['total']:
+        cr.execute("DELETE FROM ir_config_parameter WHERE id = %s", [param_id])
+        return True
+    return False
+
+
+def _finish_batch_success(env, tracker_key):
+    """Call at the end of a successful batch (inside the main job transaction)."""
+    if not tracker_key:
+        return
+    try:
+        result = _tracker_increment(env.cr, tracker_key, success=True)
+        if not result:
+            return
+        data, param_id = result
+        if _maybe_cleanup_tracker(env.cr, param_id, data) and not data['notified']:
+            done   = data['done']
+            failed = data['failed']
+            label  = data['label']
+            if failed == 0:
+                title   = f"{label} — Terminé !"
+                message = f"Tous les {done} batch(es) ont été importés avec succès."
+                ntype   = 'success'
+            elif done == 0:
+                title   = f"{label} — Échec total"
+                message = f"Tous les {failed} batch(es) ont échoué. Vérifiez Queue Jobs."
+                ntype   = 'danger'
+            else:
+                title   = f"{label} — Terminé avec erreurs"
+                message = (f"{done} batch(es) réussi(s), {failed} batch(es) échoué(s). "
+                           "Vérifiez Queue Jobs pour les détails.")
+                ntype   = 'warning'
+            _bus_notify(env.registry, data['partner_id'], title, message,
+                        notif_type=ntype, sticky=True)
+    except Exception:
+        _logger.exception("[_finish_batch_success] Error updating tracker")
+
+
+def _finish_batch_failure(env, tracker_key, failure_title, failure_message):
+    """Call before raising in a failed batch. Uses a separate cursor (survives rollback)."""
+    try:
+        with env.registry.cursor() as cr2:
+            # 1. Send per-batch failure notification
+            from odoo import api, SUPERUSER_ID
+            env2 = api.Environment(cr2, SUPERUSER_ID, {})
+            partner_id = env.user.partner_id.id
+            env2['bus.bus']._sendone(
+                env2['res.partner'].browse(partner_id),
+                'simple_notification',
+                {'title': failure_title, 'message': failure_message,
+                 'type': 'danger', 'sticky': True},
+            )
+            # 2. Update tracker
+            if tracker_key:
+                result = _tracker_increment(cr2, tracker_key, success=False)
+                if result:
+                    data, param_id = result
+                    if _maybe_cleanup_tracker(cr2, param_id, data) and not data['notified']:
+                        done   = data['done']
+                        failed = data['failed']
+                        label  = data['label']
+                        if done == 0:
+                            title   = f"{label} — Échec total"
+                            message = f"Tous les {failed} batch(es) ont échoué."
+                            ntype   = 'danger'
+                        else:
+                            title   = f"{label} — Terminé avec erreurs"
+                            message = (f"{done} batch(es) réussi(s), {failed} batch(es) échoué(s). "
+                                       "Vérifiez Queue Jobs pour les détails.")
+                            ntype   = 'warning'
+                        env2['bus.bus']._sendone(
+                            env2['res.partner'].browse(data['partner_id']),
+                            'simple_notification',
+                            {'title': title, 'message': message,
+                             'type': ntype, 'sticky': True},
+                        )
+            cr2.commit()
+    except Exception:
+        _logger.exception("[_finish_batch_failure] Error")
+
+
+# ══════════════════════════════════════════════════════════════════════════════
+# ARTICLES
+# ══════════════════════════════════════════════════════════════════════════════
+
 class ImportArticleDuplicateWizard(models.TransientModel):
     _name        = 'import.article.duplicate.wizard'
     _description = 'Duplicate Article Confirmation'
@@ -99,21 +354,25 @@ class ImportArticleDuplicateWizard(models.TransientModel):
 
     def action_confirm_import(self):
         active_ids = [int(i) for i in self.action_ids.split(',') if i.strip()]
-        self.env['import.article'].with_context(
-            active_ids=active_ids,
-            skip_duplicate_check=True,
-        ).action_import_article()
+        pending    = self.env['app.article'].browse(active_ids).filtered(lambda r: not r.is_validate)
+        if pending:
+            batches = _dispatch_jobs(
+                self.env, 'app.article', pending.ids,
+                ARTICLE_BATCH_SIZE, '_job_import_articles_batch', 'Import Articles',
+            )
         return {'type': 'ir.actions.act_window_close'}
 
     def action_cancel_import(self):
         active_ids    = [int(i) for i in self.action_ids.split(',') if i.strip()]
-        duplicate_ids = [int(i) for i in self.duplicate_ids.split(',') if i.strip()]
-        non_duplicate_ids = [i for i in active_ids if i not in duplicate_ids]
-        if non_duplicate_ids:
-            self.env['import.article'].with_context(
-                active_ids=non_duplicate_ids,
-                skip_duplicate_check=True,
-            ).action_import_article()
+        duplicate_ids = {int(i) for i in self.duplicate_ids.split(',') if i.strip()}
+        non_dup_ids   = [i for i in active_ids if i not in duplicate_ids]
+        if non_dup_ids:
+            pending = self.env['app.article'].browse(non_dup_ids).filtered(lambda r: not r.is_validate)
+            if pending:
+                _dispatch_jobs(
+                    self.env, 'app.article', pending.ids,
+                    ARTICLE_BATCH_SIZE, '_job_import_articles_batch', 'Import Articles',
+                )
         return {'type': 'ir.actions.act_window_close'}
 
 
@@ -141,14 +400,16 @@ class ImportArticle(models.TransientModel):
         records        = self.env['app.article'].browse(active_ids)
 
         if not records:
-            raise UserError("No records selected.")
+            return _error_notification("Aucun enregistrement sélectionné.")
 
-        # ── Duplicate detection ──────────────────────────────────────────────
+        pending = records.filtered(lambda r: not r.is_validate)
+
+        # ── Duplicate detection (synchronous) ────────────────────────────────
         if not skip_dup_check:
             duplicates     = []
             duplicate_info = []
-            for record in records:
-                if record.is_validate or not record.barcode:
+            for record in pending:
+                if not record.barcode:
                     continue
                 existing = self.env['product.product'].search([
                     ('default_code', '=', record.barcode.strip())], limit=1)
@@ -187,29 +448,35 @@ class ImportArticle(models.TransientModel):
                     'res_id': wizard.id, 'view_mode': 'form', 'target': 'new',
                     'name': '⚠️ Doublons détectés'}
 
-        # ── Pre-compute expected barcodes per template key ───────────────────
-        # Used after import to delete auto-generated variants with no barcode
-        template_barcodes = {}
-        for record in records:
-            if record.is_validate or not record.barcode:
-                continue
-            key = (record.x_studio_item_id or '').strip() or record.nom
-            template_barcodes.setdefault(key, set()).add(record.barcode.strip())
+        if not pending:
+            return _error_notification("Tous les enregistrements sélectionnés sont déjà validés.")
 
-        # ── Normal import flow ───────────────────────────────────────────────
-        errors            = []
-        success_count     = 0
-        touched_templates = {}  # {template_id: key}
+        batches = _dispatch_jobs(
+            self.env, 'app.article', pending.ids,
+            ARTICLE_BATCH_SIZE, '_job_import_articles_batch', 'Import Articles',
+        )
+        return _queued_notification(len(pending), batches)
 
-        for record in records:
+
+class AppArticleImportJobs(models.Model):
+    _inherit = 'app.article'
+
+    def _job_import_articles_batch(self, tracker_key=None):
+        """Background job: import this batch of app.article records into Odoo products."""
+        import_model    = self.env['import.article']
+        errors          = []
+        success_count   = 0
+        touched_templates = {}
+
+        for record in self:
             if record.is_validate:
                 continue
-            name = record.nom  # Capture name to avoid DB access in exception handler
+            name = record.nom
             try:
                 # Category
-                category = self.env['product.category'].search([('complete_name', '=', record.categorie_nom_complet.strip())], limit=1)
+                category = _find_category(self.env, record.categorie_nom_complet)
                 if not category:
-                    errors.append(f"[{record.nom}] Catégorie introuvable : '{record.categorie_nom_complet}'")
+                    errors.append(f"[{name}] Catégorie introuvable : '{record.categorie_nom_complet}'")
                     continue
 
                 # Tax
@@ -217,7 +484,7 @@ class ImportArticle(models.TransientModel):
                 if record.tva:
                     tax_name = self.env['account.tax'].search([('amount', '=', record.tva)], limit=1)
                     if not tax_name:
-                        errors.append(f"[{record.nom}] Taxe introuvable : {record.tva}%")
+                        errors.append(f"[{name}] Taxe introuvable : {record.tva}%")
                         continue
 
                 # Barcode duplicate check
@@ -236,15 +503,15 @@ class ImportArticle(models.TransientModel):
                             success_count += 1
                             continue
                         else:
-                            errors.append(f"[{record.nom}] Code-barres '{record.barcode}' "
+                            errors.append(f"[{name}] Code-barres '{record.barcode}' "
                                 f"déjà utilisé par '{existing_barcode.display_name}'.")
                             continue
 
                 # Attributes
-                def get_or_create_attribute(name):
-                    attr = self.env['product.attribute'].search([('name', '=', name)], limit=1)
+                def get_or_create_attribute(attr_name):
+                    attr = self.env['product.attribute'].search([('name', '=', attr_name)], limit=1)
                     if not attr:
-                        attr = self.env['product.attribute'].create({'name': name})
+                        attr = self.env['product.attribute'].create({'name': attr_name})
                     return attr
 
                 def get_or_create_attribute_value(attribute, value):
@@ -265,7 +532,6 @@ class ImportArticle(models.TransientModel):
                 has_variants      = bool(couleur_value or size_value)
 
                 # Find or create template
-                # PRIMARY KEY: x_studio_item_id groups all variants under same template
                 existing_template = False
                 if record.x_studio_item_id:
                     existing_template = self.env['product.template'].search([
@@ -298,7 +564,6 @@ class ImportArticle(models.TransientModel):
                         template_vals['attribute_line_ids'] = attr_line_vals
                     existing_template = self.env['product.template'].sudo().create(template_vals)
                 else:
-                    # Update missing fields only
                     update_vals = {}
                     for f in ['x_studio_item_id', 'x_studio_marque', 'x_studio_hs_code',
                               'x_studio_origine_pays', 'x_studio_composition']:
@@ -307,7 +572,6 @@ class ImportArticle(models.TransientModel):
                     if update_vals:
                         existing_template.sudo().write(update_vals)
 
-                    # Add Color value if not already on template
                     if couleur_value:
                         line = self.env['product.template.attribute.line'].search([
                             ('product_tmpl_id', '=', existing_template.id),
@@ -321,7 +585,6 @@ class ImportArticle(models.TransientModel):
                                 'attribute_id': couleur_attribute.id,
                                 'value_ids': [(4, couleur_value.id)]})
 
-                    # Add Size value if not already on template
                     if size_value:
                         line = self.env['product.template.attribute.line'].search([
                             ('product_tmpl_id', '=', existing_template.id),
@@ -335,7 +598,6 @@ class ImportArticle(models.TransientModel):
                                 'attribute_id': size_attribute.id,
                                 'value_ids': [(4, size_value.id)]})
 
-                # Track for cleanup
                 key = (record.x_studio_item_id or '').strip() or record.nom
                 touched_templates[existing_template.id] = key
 
@@ -355,13 +617,13 @@ class ImportArticle(models.TransientModel):
                             variant = v
                             break
                     if not variant:
-                        errors.append(f"[{record.nom}] Variante introuvable pour "
+                        errors.append(f"[{name}] Variante introuvable pour "
                             f"couleur='{target_color}' taille='{target_size}'.")
                         continue
                 else:
                     variant = existing_template.product_variant_id
                     if not variant:
-                        errors.append(f"[{record.nom}] Aucune variante trouvée.")
+                        errors.append(f"[{name}] Aucune variante trouvée.")
                         continue
 
                 # Update variant
@@ -372,38 +634,36 @@ class ImportArticle(models.TransientModel):
                     'weight':         record.poids_net  or 0,
                 }
                 if record.x_studio_image1:
-                    urls = self._parse_image_urls(record.x_studio_image1)
+                    urls = import_model._parse_image_urls(record.x_studio_image1)
                     if urls:
                         variant_vals['x_studio_image1'] = ';'.join(urls)
                 variant.sudo().write(variant_vals)
 
-                # Images on template (simple products only)
                 if not has_variants and record.x_studio_image1:
-                    urls = self._parse_image_urls(record.x_studio_image1)
+                    urls = import_model._parse_image_urls(record.x_studio_image1)
                     if urls:
                         cleaned = "\n".join(urls)
                         if record.x_studio_image1 != cleaned:
                             record.write({'x_studio_image1': cleaned})
                         if not existing_template.image_1920:
-                            image_data = self._url_to_b64(urls[0])
+                            image_data = import_model._url_to_b64(urls[0])
                             if image_data:
                                 existing_template.sudo().write({'image_1920': image_data})
 
                 record.write({
-                    'is_product': True, 'is_barcode': True,
-                    'date_creation': fields.Datetime.now(),
-                    'is_validate': True,
-                    'sequence': self._get_next_article_sequence(),
+                    'is_product':     True,
+                    'is_barcode':     True,
+                    'date_creation':  fields.Datetime.now(),
+                    'is_validate':    True,
+                    'sequence':       import_model._get_next_article_sequence(),
                 })
                 success_count += 1
 
             except Exception as e:
                 errors.append(f"[{name}] Erreur inattendue : {str(e)}")
-                continue
+                _logger.exception(f"[IMPORT ARTICLES] Error processing '{name}'")
 
-        # ── Post-import cleanup: delete auto-generated variants ──────────────
-        # Odoo auto-creates cartesian product variants (2 colors x 2 sizes = 4).
-        # We delete any variant with NO barcode — those were not explicitly imported.
+        # Post-import cleanup: delete auto-generated variants with no barcode
         for tmpl_id in touched_templates:
             try:
                 tmpl = self.env['product.template'].browse(tmpl_id)
@@ -412,12 +672,32 @@ class ImportArticle(models.TransientModel):
                         try:
                             variant.sudo().unlink()
                         except Exception:
-                            pass  # skip if linked to orders/stock
+                            pass
             except Exception:
                 pass
 
-        return self._return_summary(success_count, errors)
+        _logger.info(
+            f"[IMPORT ARTICLES] Batch done — Success: {success_count}, Errors: {len(errors)}"
+        )
+        if errors:
+            error_summary = "\n".join(errors)
+            _logger.warning(f"[IMPORT ARTICLES] Errors:\n{error_summary}")
+            _finish_batch_failure(
+                self.env,
+                tracker_key,
+                f"Import Articles — {len(errors)} erreur(s)",
+                f"{success_count} importé(s), {len(errors)} erreur(s) :\n{error_summary}",
+            )
+            raise UserError(
+                f"Import Articles — {len(errors)} erreur(s) "
+                f"({success_count} importé(s)) :\n\n{error_summary}"
+            )
+        _finish_batch_success(self.env, tracker_key)
 
+
+# ══════════════════════════════════════════════════════════════════════════════
+# CATEGORIES
+# ══════════════════════════════════════════════════════════════════════════════
 
 class ImportCategorie(models.TransientModel):
     _name        = 'import.categorie'
@@ -441,7 +721,25 @@ class ImportCategorie(models.TransientModel):
         active_ids = self.env.context.get('active_ids', [])
         records    = self.env['app.categorie'].browse(active_ids)
         if not records:
-            raise UserError("Aucun enregistrement sélectionné.")
+            return _error_notification("Aucun enregistrement sélectionné.")
+
+        pending = records.filtered(lambda r: not r.is_validate)
+        if not pending:
+            return _error_notification("Tous les enregistrements sélectionnés sont déjà validés.")
+
+        batches = _dispatch_jobs(
+            self.env, 'app.categorie', pending.ids,
+            CATEGORIE_BATCH_SIZE, '_job_import_categories_batch', 'Import Categories',
+        )
+        return _queued_notification(len(pending), batches)
+
+
+class AppCategorieImportJobs(models.Model):
+    _inherit = 'app.categorie'
+
+    def _job_import_categories_batch(self, tracker_key=None):
+        """Background job: import this batch of app.categorie records into Odoo product categories."""
+        import_model = self.env['import.categorie']
 
         def get_or_create_account(code, name, account_type):
             account = self.env['account.account'].search([('code', '=', code)], limit=1)
@@ -465,7 +763,7 @@ class ImportCategorie(models.TransientModel):
         errors        = []
         success_count = 0
 
-        for record in records:
+        for record in self:
             if record.is_validate:
                 continue
             try:
@@ -492,14 +790,34 @@ class ImportCategorie(models.TransientModel):
                         })
                         parent_id = new_category.id
                 record.write({'is_validate': True, 'date_creation': fields.Datetime.now(),
-                    'sequence': self._get_next_categorie_sequence()})
+                    'sequence': import_model._get_next_categorie_sequence()})
                 success_count += 1
             except Exception as e:
                 errors.append(f"[{record.sous_categor or record.marque}] Erreur inattendue : {str(e)}")
-                continue
+                _logger.exception(f"[IMPORT CATEGORIES] Error processing record {record.id}")
 
-        return self._return_summary(success_count, errors)
+        _logger.info(
+            f"[IMPORT CATEGORIES] Batch done — Success: {success_count}, Errors: {len(errors)}"
+        )
+        if errors:
+            error_summary = "\n".join(errors)
+            _logger.warning(f"[IMPORT CATEGORIES] Errors:\n{error_summary}")
+            _finish_batch_failure(
+                self.env,
+                tracker_key,
+                f"Import Catégories — {len(errors)} erreur(s)",
+                f"{success_count} importé(s), {len(errors)} erreur(s) :\n{error_summary}",
+            )
+            raise UserError(
+                f"Import Categories — {len(errors)} erreur(s) "
+                f"({success_count} importé(s)) :\n\n{error_summary}"
+            )
+        _finish_batch_success(self.env, tracker_key)
 
+
+# ══════════════════════════════════════════════════════════════════════════════
+# FACTURES
+# ══════════════════════════════════════════════════════════════════════════════
 
 class ImportFacture(models.TransientModel):
     _name        = 'import.facture'
@@ -523,12 +841,29 @@ class ImportFacture(models.TransientModel):
         active_ids = self.env.context.get('active_ids', [])
         records    = self.env['app.facture'].browse(active_ids)
         if not records:
-            raise UserError("Aucun enregistrement sélectionné.")
+            return _error_notification("Aucun enregistrement sélectionné.")
 
+        pending = records.filtered(lambda r: not r.is_validate)
+        if not pending:
+            return _error_notification("Tous les enregistrements sélectionnés sont déjà validés.")
+
+        batches = _dispatch_jobs(
+            self.env, 'app.facture', pending.ids,
+            FACTURE_BATCH_SIZE, '_job_import_factures_batch', 'Import Factures',
+        )
+        return _queued_notification(len(pending), batches)
+
+
+class AppFactureImportJobs(models.Model):
+    _inherit = 'app.facture'
+
+    def _job_import_factures_batch(self, tracker_key=None):
+        """Background job: import this batch of app.facture records as purchase orders."""
+        import_model  = self.env['import.facture']
         errors        = []
         success_count = 0
 
-        for record in records:
+        for record in self:
             if record.is_validate:
                 continue
             try:
@@ -558,7 +893,6 @@ class ImportFacture(models.TransientModel):
                     if not picking_type:
                         errors.append(f"[{record.description}] Aucun type de réception trouvé pour '{warehouse.name}'.")
                         continue
-                    partner = False
                     if record.fournisseur_fact:
                         partner = self.env['res.partner'].search(
                             [('name', '=', record.fournisseur_fact)], limit=1)
@@ -566,7 +900,6 @@ class ImportFacture(models.TransientModel):
                             partner = self.env['res.partner'].create(
                                 {'name': record.fournisseur_fact, 'supplier_rank': 1})
                     else:
-                        # Create a default supplier when fournisseur_fact is empty
                         default_supplier_name = "Fournisseur Inconnu"
                         partner = self.env['res.partner'].search(
                             [('name', '=', default_supplier_name)], limit=1)
@@ -598,14 +931,34 @@ class ImportFacture(models.TransientModel):
                         'product_id': product.id, 'product_qty': record.qty_prv or 1.0,
                         'price_unit': record.prix_achat or 0.0, 'name': line_name})]})
                     record.write({'is_validate': True, 'date_creation': fields.Datetime.now(),
-                        'sequence': self._get_next_facture_sequence()})
+                        'sequence': import_model._get_next_facture_sequence()})
                     success_count += 1
             except Exception as e:
                 errors.append(f"[{record.description or record.barcode}] Erreur inattendue : {str(e)}")
-                continue
+                _logger.exception(f"[IMPORT FACTURES] Error processing record {record.id}")
 
-        return self._return_summary(success_count, errors)
+        _logger.info(
+            f"[IMPORT FACTURES] Batch done — Success: {success_count}, Errors: {len(errors)}"
+        )
+        if errors:
+            error_summary = "\n".join(errors)
+            _logger.warning(f"[IMPORT FACTURES] Errors:\n{error_summary}")
+            _finish_batch_failure(
+                self.env,
+                tracker_key,
+                f"Import Factures — {len(errors)} erreur(s)",
+                f"{success_count} importé(s), {len(errors)} erreur(s) :\n{error_summary}",
+            )
+            raise UserError(
+                f"Import Factures — {len(errors)} erreur(s) "
+                f"({success_count} importé(s)) :\n\n{error_summary}"
+            )
+        _finish_batch_success(self.env, tracker_key)
 
+
+# ══════════════════════════════════════════════════════════════════════════════
+# PRIX  (unchanged — no queue_job)
+# ══════════════════════════════════════════════════════════════════════════════
 
 class ImportPrix(models.TransientModel):
     _name        = 'import.prix'
@@ -629,7 +982,7 @@ class ImportPrix(models.TransientModel):
         active_ids = self.env.context.get('active_ids', [])
         records    = self.env['app.prix'].browse(active_ids)
         if not records:
-            raise UserError("Aucun enregistrement sélectionné.")
+            return _error_notification("Aucun enregistrement sélectionné.")
 
         errors        = []
         success_count = 0
@@ -689,6 +1042,10 @@ class ImportPrix(models.TransientModel):
         return self._return_summary(success_count, errors)
 
 
+# ══════════════════════════════════════════════════════════════════════════════
+# TRANSFERS
+# ══════════════════════════════════════════════════════════════════════════════
+
 class ImportTransfer(models.TransientModel):
     _name        = 'import.transfer'
     _description = 'Import Transfer'
@@ -698,8 +1055,24 @@ class ImportTransfer(models.TransientModel):
         active_ids = self.env.context.get('active_ids', [])
         records    = self.env['app.transfer'].browse(active_ids)
         if not records:
-            raise UserError("Aucun enregistrement sélectionné.")
+            return _error_notification("Aucun enregistrement sélectionné.")
 
+        pending = records.filtered(lambda r: not r.is_validate)
+        if not pending:
+            return _error_notification("Tous les enregistrements sélectionnés sont déjà validés.")
+
+        batches = _dispatch_jobs(
+            self.env, 'app.transfer', pending.ids,
+            TRANSFER_BATCH_SIZE, '_job_import_transfers_batch', 'Import Transfers',
+        )
+        return _queued_notification(len(pending), batches)
+
+
+class AppTransferImportJobs(models.Model):
+    _inherit = 'app.transfer'
+
+    def _job_import_transfers_batch(self, tracker_key=None):
+        """Background job: import this batch of app.transfer records as stock pickings."""
         errors        = []
         success_count = 0
 
@@ -710,7 +1083,7 @@ class ImportTransfer(models.TransientModel):
                 ('complete_name', '=', path.strip()),
                 ('usage', 'in', ['internal', 'view'])], order='id asc', limit=1) or False
 
-        for record in records:
+        for record in self:
             if record.is_validate:
                 continue
             try:
@@ -797,6 +1170,22 @@ class ImportTransfer(models.TransientModel):
                     success_count += 1
             except Exception as e:
                 errors.append(f"[{record.barcode or record.description}] Erreur inattendue : {str(e)}")
-                continue
+                _logger.exception(f"[IMPORT TRANSFERS] Error processing record {record.id}")
 
-        return self._return_summary(success_count, errors)
+        _logger.info(
+            f"[IMPORT TRANSFERS] Batch done — Success: {success_count}, Errors: {len(errors)}"
+        )
+        if errors:
+            error_summary = "\n".join(errors)
+            _logger.warning(f"[IMPORT TRANSFERS] Errors:\n{error_summary}")
+            _finish_batch_failure(
+                self.env,
+                tracker_key,
+                f"Import Transferts — {len(errors)} erreur(s)",
+                f"{success_count} importé(s), {len(errors)} erreur(s) :\n{error_summary}",
+            )
+            raise UserError(
+                f"Import Transfers — {len(errors)} erreur(s) "
+                f"({success_count} importé(s)) :\n\n{error_summary}"
+            )
+        _finish_batch_success(self.env, tracker_key)
