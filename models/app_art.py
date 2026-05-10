@@ -13,7 +13,7 @@ class AppArticle(models.Model):
         help='Product barcode (BARCODE)',
     )
     article_id = fields.Integer(
-        string='ID',
+        string='Article ID',
         help='Internal numeric identifier (ID)',
     )
     x_studio_item_id = fields.Char(
@@ -32,6 +32,10 @@ class AppArticle(models.Model):
     )
 
     # ── Classification ───────────────────────────────────────────────────────
+    categ_id = fields.Many2one(
+        'product.category', string='Catégorie Odoo',
+        help='If set, used directly during import (no name lookup).',
+    )
     categorie_nom_complet = fields.Char(
         string='Category Full Name',
         help='Full category path, e.g. Women / Clothing / Dresses',
@@ -161,8 +165,7 @@ class AppArticle(models.Model):
     # ── Images ───────────────────────────────────────────────────────────────
     x_studio_image1 = fields.Text(
         string='Image URLs',
-        help='One URL per line. Normalized automatically on save. '
-             'Used by PrestaShop sync as semicolon-separated URLs.',
+        help='One URL per line. Normalized automatically on save.',
         index=True,
     )
     image_preview = fields.Html(
@@ -231,13 +234,13 @@ class AppArticle(models.Model):
                 rec.image_preview = ''
 
     def get_all_image_urls(self):
-        """Returns a clean list of all image URLs. Used by PrestaShop sync."""
+        """Returns a clean list of all image URLs."""
         self.ensure_one()
         return AppArticle._parse_urls(self.x_studio_image1)
 
 
 # ══════════════════════════════════════════════════════════════════════════════
-# product.template — fields used by prestashop_product.py
+# product.template — extended fields
 # ══════════════════════════════════════════════════════════════════════════════
 
 class ProductTemplateAppArt(models.Model):
@@ -250,7 +253,7 @@ class ProductTemplateAppArt(models.Model):
     x_studio_composition  = fields.Char(string='Composition')
 
     image_urls_display = fields.Text(
-        string='Image URLs',
+        string='Image URLs (all variants)',
         compute='_compute_image_urls_display',
         store=False,
     )
@@ -268,7 +271,7 @@ class ProductTemplateAppArt(models.Model):
 
 
 # ══════════════════════════════════════════════════════════════════════════════
-# product.product — fields used by prestashop_product.py
+# product.product — extended fields
 # ══════════════════════════════════════════════════════════════════════════════
 
 class ProductProductAppArt(models.Model):
@@ -281,13 +284,27 @@ class ProductProductAppArt(models.Model):
 
 
 # ══════════════════════════════════════════════════════════════════════════════
-# account.move — fields used by prestashop_product.py
+# product.category — show Odoo ID in list view
+# ══════════════════════════════════════════════════════════════════════════════
+
+class ProductCategoryAppArt(models.Model):
+    _inherit = 'product.category'
+
+    odoo_id = fields.Integer(string='ID', compute='_compute_odoo_id', store=False)
+
+    def _compute_odoo_id(self):
+        for rec in self:
+            rec.odoo_id = rec.id
+
+
+# ══════════════════════════════════════════════════════════════════════════════
+# account.move — extended fields
 # ══════════════════════════════════════════════════════════════════════════════
 
 class AccountMoveAppArt(models.Model):
     _inherit = 'account.move'
 
     x_studio_synchronise = fields.Integer(
-        string='Synchronisé PrestaShop',
+        string='Synchronisé',
         default=0,
     )

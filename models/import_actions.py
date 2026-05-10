@@ -473,8 +473,8 @@ class AppArticleImportJobs(models.Model):
                 continue
             name = record.nom
             try:
-                # Category
-                category = _find_category(self.env, record.categorie_nom_complet)
+                # Category — ID first, name path as fallback
+                category = record.categ_id or _find_category(self.env, record.categorie_nom_complet)
                 if not category:
                     errors.append(f"[{name}] Catégorie introuvable : '{record.categorie_nom_complet}'")
                     continue
@@ -763,32 +763,54 @@ class AppCategorieImportJobs(models.Model):
         errors        = []
         success_count = 0
 
+        cat_defaults = {
+            'property_cost_method':                    'average',
+            'property_valuation':                      'real_time',
+            'property_stock_valuation_account_id':     stock_valuation_account.id,
+            'property_stock_account_input_categ_id':   stock_input_account.id,
+            'property_stock_account_output_categ_id':  stock_output_account.id,
+            'property_stock_journal':                  stock_journal.id,
+        }
+
+        def get_or_create_category(name, categ_m2o, parent_id):
+            """Find or create a product.category.
+
+            Priority:
+              1. Many2one field set → use it directly (Odoo ID lookup, no ambiguity)
+              2. Name provided     → find by name + parent, create if missing
+            """
+            if categ_m2o:
+                return categ_m2o.id
+            if not name:
+                return parent_id
+            cat = self.env['product.category'].search(
+                [('name', '=', name), ('parent_id', '=', parent_id)], limit=1)
+            if cat:
+                return cat.id
+            new_cat = self.env['product.category'].create(
+                dict(cat_defaults, name=name, parent_id=parent_id))
+            return new_cat.id
+
         for record in self:
             if record.is_validate:
                 continue
             try:
-                category_list = [record.gender, record.type, record.sous_categor,
-                    record.niveau_2, record.niveau_3, record.niveau_4,
-                    record.niveau_5, record.niveau_6]
+                # Walk the hierarchy; each level returns the new parent_id
                 parent_id = None
-                for category_name in category_list:
-                    if not category_name:
+                for name, categ_m2o in [
+                    (record.gender,       record.gender_categ_id),
+                    (record.type,         record.type_categ_id),
+                    (record.sous_categor, record.sous_categ_id),
+                    (record.niveau_2,     record.niveau_2_categ_id),
+                    (record.niveau_3,     record.niveau_3_categ_id),
+                    (record.niveau_4,     record.niveau_4_categ_id),
+                    (record.niveau_5,     record.niveau_5_categ_id),
+                    (record.niveau_6,     record.niveau_6_categ_id),
+                ]:
+                    if not name and not categ_m2o:
                         continue
-                    existing_category = self.env['product.category'].search([
-                        ('name', '=', category_name), ('parent_id', '=', parent_id)], limit=1)
-                    if existing_category:
-                        parent_id = existing_category.id
-                    else:
-                        new_category = self.env['product.category'].create({
-                            'name': category_name, 'parent_id': parent_id,
-                            'property_cost_method': 'average',
-                            'property_valuation': 'real_time',
-                            'property_stock_valuation_account_id':    stock_valuation_account.id,
-                            'property_stock_account_input_categ_id':  stock_input_account.id,
-                            'property_stock_account_output_categ_id': stock_output_account.id,
-                            'property_stock_journal':                 stock_journal.id,
-                        })
-                        parent_id = new_category.id
+                    parent_id = get_or_create_category(name, categ_m2o, parent_id)
+
                 record.write({'is_validate': True, 'date_creation': fields.Datetime.now(),
                     'sequence': import_model._get_next_categorie_sequence()})
                 success_count += 1

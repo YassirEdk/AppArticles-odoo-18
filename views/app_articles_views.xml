@@ -14,6 +14,7 @@
                 <field name="x_studio_item_id"        optional="show"/>
                 <field name="nom"/>
                 <field name="x_studio_marque"         optional="show"/>
+                <field name="categ_id"                optional="show"/>
                 <field name="categorie_nom_complet"   optional="show"/>
                 <field name="style"                   optional="hide"/>
                 <field name="libelle_style"           optional="show"/>
@@ -61,6 +62,7 @@
                         <group string="Product">
                             <field name="nom"                   readonly="is_validate"/>
                             <field name="x_studio_marque"       readonly="is_validate"/>
+                            <field name="categ_id"              readonly="is_validate"/>
                             <field name="categorie_nom_complet" readonly="is_validate"/>
                             <field name="style"                 readonly="is_validate"/>
                             <field name="libelle_style"         readonly="is_validate"/>

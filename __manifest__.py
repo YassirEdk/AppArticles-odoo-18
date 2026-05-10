@@ -26,10 +26,6 @@
         'views/app_transfer_views.xml',
         'views/app_prix_views.xml',
         'views/app_articles_menus.xml',
-        # prestashop_sync_views.xml, product_views.xml, product_filters.xml,
-        # stock_button.xml, button_product.xml, product_product_prestashop.xml
-        # → all moved to the prestashop_sync module
-
     ],
     'installable': True,
     'application': True,

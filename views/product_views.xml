@@ -1,6 +1,18 @@
 <?xml version="1.0" encoding="utf-8"?>
 <odoo>
 
+    <!-- 0. Product Category list: show Odoo ID -->
+    <record id="product_category_list_view_inherit_id" model="ir.ui.view">
+        <field name="name">product.category.list.inherit.id</field>
+        <field name="model">product.category</field>
+        <field name="inherit_id" ref="product.product_category_list_view"/>
+        <field name="arch" type="xml">
+            <xpath expr="//field[@name='display_name']" position="before">
+                <field name="odoo_id" string="ID"/>
+            </xpath>
+        </field>
+    </record>
+
     <!-- 1. Search View: Adds 'Unexported' and 'Exported' filters -->
     <record id="product_product_search_view_inherit_presta" model="ir.ui.view">
         <field name="name">product.product.search.presta</field>
