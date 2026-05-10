@@ -13,7 +13,6 @@
         </field>
     </record>
 
-
     <record id="view_app_categorie_tree" model="ir.ui.view">
         <field name="name">app.categorie.tree</field>
         <field name="model">app.categorie</field>
@@ -21,22 +20,18 @@
             <tree string="App Catégories" decoration-muted="is_validate">
                 <field name="date_creation"/>
                 <field name="marque"/>
-                <field name="gender"      optional="show"/>
-                <field name="type"        optional="show"/>
+                <field name="gender"       optional="show"/>
+                <field name="type"         optional="show"/>
                 <field name="sous_categor" optional="show"/>
-                <field name="niveau_2_categ_id" optional="hide"/>
-                <field name="niveau_2"          optional="hide"/>
-                <field name="niveau_3_categ_id" optional="hide"/>
-                <field name="niveau_3"          optional="hide"/>
-                <field name="niveau_4_categ_id" optional="hide"/>
-                <field name="niveau_4"          optional="hide"/>
-                <field name="niveau_5_categ_id" optional="hide"/>
-                <field name="niveau_5"          optional="hide"/>
-                <field name="niveau_6_categ_id" optional="hide"/>
-                <field name="niveau_6"          optional="hide"/>
-                <field name="description"       optional="hide"/>
+
+                <field name="niveau_2" optional="hide"/>
+                <field name="niveau_3" optional="hide"/>
+                <field name="niveau_4" optional="hide"/>
+                <field name="niveau_5" optional="hide"/>
+                <field name="niveau_6" optional="hide"/>
+                <field name="description"  optional="hide"/>
                 <field name="is_validate"/>
-                <field name="sequence"          optional="show"/>
+                <field name="sequence"     optional="show"/>
             </tree>
         </field>
     </record>
@@ -46,33 +41,21 @@
         <field name="model">app.categorie</field>
         <field name="arch" type="xml">
             <form string="Catégorie">
-                <header>
-                    <button name="action_match_odoo_categories"
-                            string="Match Odoo Categories"
-                            type="object"
-                            class="btn-secondary"
-                            title="Auto-fill category fields from Odoo by matching names"/>
-                </header>
                 <sheet>
                     <group>
                         <group string="Identity">
-                            <field name="marque"         readonly="is_validate"/>
-                            <field name="gender"         readonly="is_validate"/>
-                            <field name="type"           readonly="is_validate"/>
-                            <field name="sous_categor"   readonly="is_validate"/>
-                            <field name="sequence"       readonly="1"/>
+                            <field name="marque"       readonly="is_validate"/>
+                            <field name="gender"       readonly="is_validate"/>
+                            <field name="type"         readonly="is_validate"/>
+                            <field name="sous_categor" readonly="is_validate"/>
+                            <field name="sequence"     readonly="1"/>
                         </group>
                         <group string="Hierarchy">
-                            <field name="niveau_2_categ_id" readonly="is_validate"/>
-                            <field name="niveau_2"          readonly="is_validate"/>
-                            <field name="niveau_3_categ_id" readonly="is_validate"/>
-                            <field name="niveau_3"          readonly="is_validate"/>
-                            <field name="niveau_4_categ_id" readonly="is_validate"/>
-                            <field name="niveau_4"          readonly="is_validate"/>
-                            <field name="niveau_5_categ_id" readonly="is_validate"/>
-                            <field name="niveau_5"          readonly="is_validate"/>
-                            <field name="niveau_6_categ_id" readonly="is_validate"/>
-                            <field name="niveau_6"          readonly="is_validate"/>
+                            <field name="niveau_2" readonly="is_validate"/>
+                            <field name="niveau_3" readonly="is_validate"/>
+                            <field name="niveau_4" readonly="is_validate"/>
+                            <field name="niveau_5" readonly="is_validate"/>
+                            <field name="niveau_6" readonly="is_validate"/>
                         </group>
                     </group>
                     <group>
@@ -94,9 +77,7 @@
             <search string="Search Catégories">
                 <field name="marque"/>
                 <field name="gender"/>
-                <field name="gender_categ_id"/>
                 <field name="sous_categor"/>
-                <field name="sous_categ_id"/>
                 <filter string="Validated"     name="validated"     domain="[('is_validate','=',True)]"/>
                 <filter string="Not Validated" name="not_validated" domain="[('is_validate','=',False)]"/>
                 <group expand="0" string="Group By">
@@ -106,15 +87,6 @@
                 </group>
             </search>
         </field>
-    </record>
-
-    <record id="action_match_odoo_categories" model="ir.actions.server">
-        <field name="name">Match Odoo Categories</field>
-        <field name="model_id" ref="model_app_categorie"/>
-        <field name="binding_model_id" ref="model_app_categorie"/>
-        <field name="binding_view_types">list</field>
-        <field name="state">code</field>
-        <field name="code">records.action_match_odoo_categories()</field>
     </record>
 
     <record id="action_app_categorie" model="ir.actions.act_window">

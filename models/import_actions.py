@@ -473,10 +473,13 @@ class AppArticleImportJobs(models.Model):
                 continue
             name = record.nom
             try:
-                # Category — ID first, name path as fallback
-                category = record.categ_id or _find_category(self.env, record.categorie_nom_complet)
-                if not category:
-                    errors.append(f"[{name}] Catégorie introuvable : '{record.categorie_nom_complet}'")
+                # Category — resolve by integer ID
+                if not record.categorie_odoo_id:
+                    errors.append(f"[{name}] Catégorie non définie : renseignez le champ 'Category Odoo ID' sur l'article.")
+                    continue
+                category = self.env['product.category'].browse(record.categorie_odoo_id)
+                if not category.exists():
+                    errors.append(f"[{name}] Catégorie introuvable pour l'ID {record.categorie_odoo_id}.")
                     continue
 
                 # Tax
@@ -795,21 +798,14 @@ class AppCategorieImportJobs(models.Model):
             if record.is_validate:
                 continue
             try:
-                # Walk the hierarchy; each level returns the new parent_id
+                # Walk the hierarchy by name; each level returns the new parent_id
                 parent_id = None
-                for name, categ_m2o in [
-                    (record.gender,       record.gender_categ_id),
-                    (record.type,         record.type_categ_id),
-                    (record.sous_categor, record.sous_categ_id),
-                    (record.niveau_2,     record.niveau_2_categ_id),
-                    (record.niveau_3,     record.niveau_3_categ_id),
-                    (record.niveau_4,     record.niveau_4_categ_id),
-                    (record.niveau_5,     record.niveau_5_categ_id),
-                    (record.niveau_6,     record.niveau_6_categ_id),
-                ]:
-                    if not name and not categ_m2o:
+                for name in [record.gender, record.type, record.sous_categor,
+                             record.niveau_2, record.niveau_3, record.niveau_4,
+                             record.niveau_5, record.niveau_6]:
+                    if not name:
                         continue
-                    parent_id = get_or_create_category(name, categ_m2o, parent_id)
+                    parent_id = get_or_create_category(name, None, parent_id)
 
                 record.write({'is_validate': True, 'date_creation': fields.Datetime.now(),
                     'sequence': import_model._get_next_categorie_sequence()})

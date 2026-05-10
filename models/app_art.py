@@ -32,14 +32,24 @@ class AppArticle(models.Model):
     )
 
     # ── Classification ───────────────────────────────────────────────────────
-    categ_id = fields.Many2one(
-        'product.category', string='Catégorie Odoo',
-        help='If set, used directly during import (no name lookup).',
+    categorie_odoo_id = fields.Integer(
+        string='Category ID',
+        help='Integer ID of the product.category. Used during import to assign the category.',
     )
-    categorie_nom_complet = fields.Char(
-        string='Category Full Name',
-        help='Full category path, e.g. Women / Clothing / Dresses',
+    categorie = fields.Many2one(
+        'product.category', string='Category Full Name',
+        compute='_compute_categorie', store=False,
     )
+
+    @api.depends('categorie_odoo_id')
+    def _compute_categorie(self):
+        for rec in self:
+            if rec.categorie_odoo_id:
+                cat = self.env['product.category'].browse(rec.categorie_odoo_id)
+                rec.categorie = cat if cat.exists() else False
+            else:
+                rec.categorie = False
+
     style = fields.Char(
         string='Style',
         help='Style code (Style)',
@@ -290,7 +300,7 @@ class ProductProductAppArt(models.Model):
 class ProductCategoryAppArt(models.Model):
     _inherit = 'product.category'
 
-    odoo_id = fields.Integer(string='ID', compute='_compute_odoo_id', store=False)
+    odoo_id = fields.Integer(string='Odoo ID', compute='_compute_odoo_id', store=False)
 
     def _compute_odoo_id(self):
         for rec in self:

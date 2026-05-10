@@ -19,6 +19,7 @@
 
     'data': [
         'security/ir.model.access.csv',
+        'views/product_views.xml',
         'views/import_actions_views.xml',
         'views/app_articles_views.xml',
         'views/app_facture_views.xml',

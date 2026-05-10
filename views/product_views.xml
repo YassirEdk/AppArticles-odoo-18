@@ -1,38 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <odoo>
 
-    <!-- 0. Product Category list: show Odoo ID -->
-    <record id="product_category_list_view_inherit_id" model="ir.ui.view">
-        <field name="name">product.category.list.inherit.id</field>
-        <field name="model">product.category</field>
-        <field name="inherit_id" ref="product.product_category_list_view"/>
-        <field name="arch" type="xml">
-            <xpath expr="//field[@name='display_name']" position="before">
-                <field name="odoo_id" string="ID"/>
-            </xpath>
-        </field>
-    </record>
-
-    <!-- 1. Search View: Adds 'Unexported' and 'Exported' filters -->
-    <record id="product_product_search_view_inherit_presta" model="ir.ui.view">
-        <field name="name">product.product.search.presta</field>
-        <field name="model">product.product</field>
-        <field name="inherit_id" ref="product.product_search_form_view"/>
-        <field name="arch" type="xml">
-            <xpath expr="//filter[@name='filter_to_sell']" position="after">
-                <separator/>
-                <filter string="Unexported" name="unexported" domain="[('id_prestashop', '=', 0)]"/>
-                <filter string="Exported" name="exported" domain="[('id_prestashop', '!=', 0)]"/>
-            </xpath>
-        </field>
-    </record>
-
-    <!-- 2. Action Context: Makes 'Unexported' active by default -->
-    <record id="product.product_normal_action_sell" model="ir.actions.act_window">
-        <field name="context">{'search_default_unexported': 1}</field>
-    </record>
-
-    <!-- 3. Variant Form: Shows image URL and readonly template info -->
+    <!-- Variant Form: Sync & Images tab -->
     <record id="view_product_variant_form_inherit_appart" model="ir.ui.view">
         <field name="name">product.product.form.inherit.appart.variant</field>
         <field name="model">product.product</field>
@@ -43,9 +12,8 @@
                     <group>
                         <group string="Variant Data">
                             <field name="x_studio_image1" string="Variant Image URL" widget="text" readonly="1"/>
-                            <field name="id_prestashop" readonly="1" string="PrestaShop ID"/>
                         </group>
-                        <group string="Global Info (Readonly)">
+                        <group string="Global Info">
                             <field name="x_studio_item_id" readonly="1"/>
                             <field name="x_studio_marque" readonly="1"/>
                             <field name="x_studio_origine_pays" readonly="1"/>
@@ -56,24 +24,27 @@
         </field>
     </record>
 
+    <!-- Template Form: Sync & Images tab -->
     <record id="view_product_template_only_form_inherit_appart" model="ir.ui.view">
-    <field name="name">product.template.only.form.inherit.appart.sync</field>
-    <field name="model">product.template</field>
-    <field name="inherit_id" ref="product.product_template_only_form_view"/>
-    <field name="arch" type="xml">
-        <xpath expr="//page[@name='variants']" position="after">
-            <page string="Sync &amp; Images" name="variant_sync">
-                <group>
-                    <group string="PrestaShop">
-                        <field name="id_prestashop" readonly="1" string="PrestaShop ID"/>
-                        <field name="x_studio_item_id" readonly="1"/>
-                        <field name="x_studio_marque" readonly="1"/>
-                        <field name="x_studio_origine_pays" readonly="1"/>
+        <field name="name">product.template.only.form.inherit.appart.sync</field>
+        <field name="model">product.template</field>
+        <field name="inherit_id" ref="product.product_template_only_form_view"/>
+        <field name="arch" type="xml">
+            <xpath expr="//page[@name='variants']" position="after">
+                <page string="Sync &amp; Images" name="variant_sync">
+                    <group>
+                        <group string="Info">
+                            <field name="x_studio_item_id" readonly="1"/>
+                            <field name="x_studio_marque" readonly="1"/>
+                            <field name="x_studio_origine_pays" readonly="1"/>
+                        </group>
+                        <group string="Images">
+                            <field name="image_urls_display" readonly="1" widget="text"/>
+                        </group>
                     </group>
-                </group>
-            </page>
-        </xpath>
-    </field>
-</record>
+                </page>
+            </xpath>
+        </field>
+    </record>
 
 </odoo>

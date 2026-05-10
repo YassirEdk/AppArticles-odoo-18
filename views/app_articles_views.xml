@@ -14,8 +14,8 @@
                 <field name="x_studio_item_id"        optional="show"/>
                 <field name="nom"/>
                 <field name="x_studio_marque"         optional="show"/>
-                <field name="categ_id"                optional="show"/>
-                <field name="categorie_nom_complet"   optional="show"/>
+                <field name="categorie_odoo_id"        optional="show"/>
+                <field name="categorie"                optional="show"/>
                 <field name="style"                   optional="hide"/>
                 <field name="libelle_style"           optional="show"/>
                 <field name="couleur"                 optional="show"/>
@@ -62,8 +62,8 @@
                         <group string="Product">
                             <field name="nom"                   readonly="is_validate"/>
                             <field name="x_studio_marque"       readonly="is_validate"/>
-                            <field name="categ_id"              readonly="is_validate"/>
-                            <field name="categorie_nom_complet" readonly="is_validate"/>
+                            <field name="categorie_odoo_id"      readonly="is_validate"/>
+                            <field name="categorie"              readonly="1"/>
                             <field name="style"                 readonly="is_validate"/>
                             <field name="libelle_style"         readonly="is_validate"/>
                         </group>
@@ -119,13 +119,13 @@
                 <field name="sequence"/>
                 <field name="x_studio_item_id"/>
                 <field name="x_studio_marque"/>
-                <field name="categorie_nom_complet"/>
+
                 <field name="fournisseur"/>
                 <filter string="Validated"     name="validated"     domain="[('is_validate','=',True)]"/>
                 <filter string="Not Validated" name="not_validated" domain="[('is_validate','=',False)]"/>
                 <group expand="0" string="Group By">
                     <filter string="Brand"    name="group_marque"    context="{'group_by':'x_studio_marque'}"/>
-                    <filter string="Category" name="group_categorie" context="{'group_by':'categorie_nom_complet'}"/>
+                    <filter string="Category" name="group_categorie" context="{'group_by':'categorie'}"/>
                     <filter string="Origin"   name="group_origine"   context="{'group_by':'x_studio_origine_pays'}"/>
                 </group>
             </search>
