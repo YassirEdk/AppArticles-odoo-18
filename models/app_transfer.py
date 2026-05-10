@@ -24,9 +24,8 @@ class AppTransfer(models.Model):
     barcode = fields.Char(
         string='Barcode',
     )
-    demande = fields.Float(
+    demande = fields.Integer(
         string='Demande',
-        digits=(10, 2),
     )
     is_validate = fields.Boolean(
         string='IsValidate',
